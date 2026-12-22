@@ -245,6 +245,16 @@ class AggregatorRegistry
             )
         );
 
+        // Weight Check — daily weight change and reasons (rules: WeightChain)
+        self::register('weight_check', fn($pk, $cfg) =>
+            new WeightCheckAggregator(
+                $pk,
+                $cfg['site_filter'] ?? [],
+                $cfg['date_from']   ?? null,
+                $cfg['date_to']     ?? null
+            )
+        );
+
         self::register('clinical_outcomes', fn($pk, $cfg) =>
             new ClinicalOutcomesAggregator(
                 $pk,

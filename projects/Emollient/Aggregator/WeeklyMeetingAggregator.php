@@ -19,6 +19,8 @@ use CEL\Projects\Emollient\Aggregator\EligibilityWorkflow;
  * Section 5 — Emolliation Stopped   (date field: int_datetime)  → EmollientStoppedAggregator
  * Section 6 — Antenatal Corticosteroids (date field: mat_start_time)  → BaselineChecksAggregator
  * Section 7 — Gestational Age Sources   (date field: base_datetime) → BaselineChecksAggregator
+ * Section 8 — Weight Change            (date of the later weight)   → WeightChain
+ * Section 9 — CMP Checklist            (as on date_to)              → CmpChecklist
  *
  * Also produces raw per-record arrays for the Excel download:
  *   rawPrescreening  — one row per pre-screened baby in period
@@ -27,7 +29,6 @@ use CEL\Projects\Emollient\Aggregator\EligibilityWorkflow;
  *   rawFollowup29    — one row per baby with 29-day follow-up in period
  *   rawSepsisPerBaby — one row per baby with confirmed / suspected sepsis in period
  *   rawSepsisForms   — every sepsis form in each counted baby's test window
- *   rawSepsisBacklog — one row per earlier case per missing item (culture, result, CRP, TLC)
  *   rawEmolPerBaby   — one row per baby with >= 1 emolliation instance stopped
  *   rawEmolStopped   — one row per stopped emolliation instance
  *
@@ -55,6 +56,8 @@ class WeeklyMeetingAggregator extends AbstractAggregator
     private array $enrSiteOf  = [];   // record_id => enr_hosp_code (site fallback)
     private array $enrDateOf  = [];   // record_id => enr_datetime, consented babies only
     private array $exitInfo   = [];   // record_id => exit forms found (Still in Hospital), any site
+    private array $wtBabies   = [];   // Section 8: WeightChain::collectRow() buckets
+    private array $cmpRecs    = [];   // Section 9: CmpChecklist::collectRow() buckets
 
     // Days after enrolment in which day0..day28 forms can fall (28 days + slack)
     private const DETAIL_WINDOW_DAYS = 35;
@@ -625,12 +628,34 @@ class WeeklyMeetingAggregator extends AbstractAggregator
             ->aggregate($this->baseRows, $this->enrSiteOf);
         $this->sepsisRows = $this->emolRows = $this->baseRows = [];
 
+        // ── Section 8: Weight change (comparisons whose later weight is in the period) ─
+        $fromYmd = $this->from?->format('Y-m-d');
+        $toYmd   = $this->to?->format('Y-m-d');
+        $wtSteps = [];
+        foreach ($this->wtBabies as $id => $b) {
+            if (($b['arm'] ?? '') === '' || !$this->siteOk($b['site'] ?? '')) continue;
+            array_push($wtSteps, ...WeightChain::inPeriod(WeightChain::steps((string)$id, $b), $fromYmd, $toYmd));
+        }
+        usort($wtSteps, fn($a, $b) => strnatcmp($a['site'], $b['site']) ?: strnatcmp($a['record_id'], $b['record_id']) ?: $a['to_day'] <=> $b['to_day']);
+        $this->wtBabies = [];
+
+        // ── Section 9: CMP checklist, status as on date_to ────────────────
+        $cmpBabies = [];
+        foreach ($this->rawByRecord as $id => $events) {
+            $enr = $events['enrollment'] ?? null;
+            if (!$enr || ($enr['arm'] ?? '') === '') continue;
+            $cmpBabies[$id] = ['site' => $enr['site'], 'arm' => $enr['arm'], 'dob' => WeightChain::ymd($enr['dob'] ?? '')];
+        }
+        $cmpRows = CmpChecklist::classify($cmpBabies, $this->cmpRecs, $toYmd ?? date('Y-m-d'), $fromYmd);
+        $this->cmpRecs = [];
+
         return [
             'prescreening'    => $prescreening,
             'screening'       => $screening,
             'discharge'       => $discharge,
-            'sepsis'          => $this->toMetricMajor($sepsisAgg['by_site']),
-            'sepsisMeta'      => $sepsisAgg['metrics'],
+            // Sepsis: current period only — the "earlier cases" rows (sep_bl_*) are not shown (Dec 2026)
+            'sepsis'          => array_filter($this->toMetricMajor($sepsisAgg['by_site']), fn($k) => !str_starts_with($k, 'sep_bl_'), ARRAY_FILTER_USE_KEY),
+            'sepsisMeta'      => array_filter($sepsisAgg['metrics'], fn($k) => !str_starts_with($k, 'sep_bl_'), ARRAY_FILTER_USE_KEY),
             'sepsisNotes'     => $sepsisAgg['skipped'] + ['other_result_codes' => $sepsisAgg['other_result_codes'],
                                                           'exclusive' => $this->sepsisExclusive,
                                                           'lookback_days' => (int)($this->sepsisOptions['lookback_days'] ?? 2)],
@@ -642,6 +667,11 @@ class WeeklyMeetingAggregator extends AbstractAggregator
             'gaSource'        => $this->toMetricMajor($baseAgg['ga_by_site']),
             'gaSourceMeta'    => $baseAgg['ga_metrics'],
             'baselineNotes'   => $baseAgg['skipped'],
+            // Weekly Meeting: babies weighed in the period only, so no "before 25 Nov" row
+            'weight'          => array_diff_key(WeightChain::summarise($wtSteps), ['wt_app_before' => 1]),
+            'weightMeta'      => array_diff_key(WeightChain::meta(), ['wt_app_before' => 1]),
+            'cmp'             => CmpChecklist::summarise($cmpRows),
+            'cmpMeta'         => CmpChecklist::meta(),
             'timing'          => ['main_seconds' => round($tMain, 1)] + $fetchInfo
                                  + ['total_seconds' => round(microtime(true) - $t0, 1)],
             'metricMeta'      => EligibilityMetricDefinitions::metricMeta(),
@@ -652,11 +682,12 @@ class WeeklyMeetingAggregator extends AbstractAggregator
             'rawStillInHospital' => $rawStillInHospital,
             'rawSepsisPerBaby' => $sepsisAgg['per_baby'],
             'rawSepsisForms'   => $sepsisAgg['forms'],
-            'rawSepsisBacklog' => $sepsisAgg['backlog'],
             'rawEmolPerBaby'   => $emolAgg['per_baby'],
             'rawEmolStopped'   => $emolAgg['instances'],
             'rawAntenatal'     => $baseAgg['ans_rows'],
             'rawGaSource'      => $baseAgg['ga_rows'],
+            'rawWeightFlagged' => WeightChain::flagged($wtSteps),
+            'rawCmp'           => $cmpRows,
             'period'          => [
                 'date_from' => $this->from?->format('Y-m-d'),
                 'date_to'   => $this->to?->format('Y-m-d'),
@@ -671,9 +702,8 @@ class WeeklyMeetingAggregator extends AbstractAggregator
     /**
      * Two targeted REDCap pulls after the main one:
      *
-     *   sepsis    — consented babies enrolled up to date_to (all of them, so culture
-     *               results pending from any earlier week are found; optionally capped
-     *               by pending_max_days)
+     *   sepsis    — consented babies enrolled from DETAIL_WINDOW_DAYS before date_from
+     *               up to date_to (current period only since Dec 2026; earlier cases not shown)
      *   emollient — consented babies enrolled from DETAIL_WINDOW_DAYS before date_from
      *               up to date_to (the only ones whose day0..day28 forms can fall in
      *               the period)
@@ -688,18 +718,18 @@ class WeeklyMeetingAggregator extends AbstractAggregator
         if ($this->detailFetcher === null) return [];
 
         $windowStart = $this->from ? (clone $this->from)->modify('-' . self::DETAIL_WINDOW_DAYS . ' days') : null;
-        $maxDays     = $this->sepsisOptions['pending_max_days'] ?? null;
-        $sepsisStart = ($this->from && $maxDays !== null)
-            ? (clone $this->from)->modify('-' . ((int)$maxDays + self::DETAIL_WINDOW_DAYS) . ' days')
-            : null;
 
-        $ids = ['sepsis' => [], 'emollient' => [], 'baseline' => []];
+        $ids = ['sepsis' => [], 'emollient' => [], 'baseline' => [], 'weight' => [], 'cmp' => []];
         foreach ($this->enrDateOf as $id => $raw) {
             try { $d = new \DateTime($raw); } catch (\Exception) { continue; }
             if ($this->to && $d > $this->to) continue;
             if ($this->siteFilter && !in_array($this->enrSiteOf[$id] ?? '', $this->siteFilter, true)) continue;
-            if (!$sepsisStart || $d >= $sepsisStart) $ids['sepsis'][]    = (string)$id;
+            // Sepsis: current period only, so the same window as emolliation
+            if (!$windowStart || $d >= $windowStart) $ids['sepsis'][]    = (string)$id;
             if (!$windowStart || $d >= $windowStart) $ids['emollient'][] = (string)$id;
+            if (!$windowStart || $d >= $windowStart) $ids['weight'][]    = (string)$id;
+            // CMP: any enrolled baby can still be in hospital on/after the form's start
+            $ids['cmp'][] = (string)$id;
             $ids['baseline'][] = (string)$id;
         }
 
@@ -720,6 +750,8 @@ class WeeklyMeetingAggregator extends AbstractAggregator
                     if ($part === 'emollient' && EmollientStoppedAggregator::wants($row)) {
                         $this->emolRows[] = EmollientStoppedAggregator::slim($row);
                     }
+                    if ($part === 'weight') WeightChain::collectRow($this->wtBabies, $row, $this->primaryKey);
+                    if ($part === 'cmp')    CmpChecklist::collectRow($this->cmpRecs, $row, $this->primaryKey);
                 }
             } catch (\Throwable $e) {
                 $error = $e->getMessage();

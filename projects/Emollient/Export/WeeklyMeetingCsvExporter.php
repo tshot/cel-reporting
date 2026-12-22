@@ -75,7 +75,8 @@ class WeeklyMeetingCsvExporter implements ExporterInterface
         // Build ordered site columns
         $sites = [];
         foreach ([$prescreening, $screening, $discharge, $sepsis, $emollient,
-                  $payload['antenatal'] ?? [], $payload['gaSource'] ?? []] as $sec) {
+                  $payload['antenatal'] ?? [], $payload['gaSource'] ?? [],
+                  $payload['weight'] ?? [], $payload['cmp'] ?? []] as $sec) {
             foreach ($sec as $siteCounts) {
                 foreach (array_keys($siteCounts) as $site) {
                     if ($site !== 'Total') $sites[$site] = true;
@@ -228,6 +229,14 @@ class WeeklyMeetingCsvExporter implements ExporterInterface
         $out .= $this->csv(['=== GESTATIONAL AGE SOURCES (date field: base_datetime) ===']);
         $out .= $this->metaRows($payload['gaSource'] ?? [], $payload['gaSourceMeta'] ?? [], $columns);
 
+        // ── Sections 8 & 9: weight change, CMP checklist ──────────────────────
+        $out .= $this->csv([]);
+        $out .= $this->csv(['=== WEIGHT CHANGE (date of the later weight) ===']);
+        $out .= $this->metaRows($payload['weight'] ?? [], $payload['weightMeta'] ?? [], $columns);
+        $out .= $this->csv([]);
+        $out .= $this->csv(['=== CMP CHECKLIST (status as on the period end) ===']);
+        $out .= $this->metaRows($payload['cmp'] ?? [], $payload['cmpMeta'] ?? [], $columns);
+
         return $out;
     }
 
@@ -280,8 +289,13 @@ class WeeklyMeetingCsvExporter implements ExporterInterface
             'Emolliation: stopped = int_emoliate_baby N; fully stopped day = all 3 entries of the study day N (Day 0: all recorded entries). '
           . 'One instance can have several reasons, so reason rows can add up to more than the stopped count.',
             'Antenatal corticosteroids: marked = mat_antenatal_steriod Y; anything else or blank = not marked. GA: "No 1st-trimester USG" = all babies except USG marked with 1st trimester. Both arms.',
+            'Weight change: weights compared in order birth -> admission -> each daily weight (day = REDCap event) -> discharge; a missed day is skipped. '
+          . 'Appreciable = above 20 g per day up to Day 3 and 40 g per day after, added up over the days between. Counts are comparisons, dated by the later weight. '
+          . 'Reason (dcm_wt_verify) on the later day\'s daily form; birth -> admission and last day -> discharge have no reason field.',
+            'CMP checklist: enrolled babies in hospital at any time in the period (form in use from ' . date('j M Y', strtotime(\CEL\Projects\Emollient\Aggregator\CmpChecklist::FORM_START)) . '); status as on the period end. '
+          . 'Done = complete with every question answered; Probable due = in hospital from Day 1, not done; Missed = discharged / died (Day 3+) without a complete CMP.',
             'Percentages are shown in the HTML report only.',
-            'Per-baby lists behind every count: use "Download Data (Excel)" on the HTML report (one sheet per list, e.g. Still in Hospital, Sepsis PerBaby, Emollient PerBaby).',
+            'Per-baby lists behind every count: use "Download Data (Excel)" on the HTML report (one sheet per list, e.g. Still in Hospital, Sepsis PerBaby, Emollient PerBaby, Weight Flags, CMP Checklist).',
         ];
     }
 

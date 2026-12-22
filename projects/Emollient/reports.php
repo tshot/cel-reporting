@@ -1186,8 +1186,7 @@ return [
         // Sepsis tests (CBC / CRP / culture) are counted from this many days before
         // the baby's first Confirmed / Suspected form in the period, up to date_to.
         'sepsis_lookback_days' => 2,
-        // "Culture results pending from earlier weeks": null = every pending result
-        // however old. A number (days) limits the sepsis pull if it gets slow.
+        // No longer used (Dec 2026): the sepsis section shows the current period only.
         'sepsis_pending_max_days' => null,
         // Main pull: sections 1-3 only (unchanged from before sections 4-5)
         'events'           => ['day0_arm_1', 'discharge_arm_1', 'other_forms_arm_1', 'day29_arm_1'],
@@ -1252,8 +1251,8 @@ return [
         // Sections 4-7: extra pulls run by WeeklyMeetingAggregator after the main
         // one — only these fields, only consented babies (site filter applied on
         // enr_hosp_code).
-        //   sepsis    : all babies enrolled up to date_to, so culture results still
-        //               pending from any earlier week are found
+        //   sepsis    : babies enrolled from 35 days before date_from to date_to
+        //               (current period only)
         //   emollient : babies enrolled from 35 days before date_from to date_to
         //   baseline  : all babies enrolled up to date_to, baseline_arm_1 only
         'detail_fetch' => [
@@ -1300,7 +1299,73 @@ return [
                     'base_usg_trimester',         // 1 / 2 / 3
                 ],
             ],
+            // Section 8: weight change (WeightChain). Babies enrolled from 35 days
+            // before date_from to date_to; day0 (screening + enrolment), Day 1-28, discharge.
+            'weight' => [
+                'chunk_size' => 100,
+                'events'     => array_merge(['day0_arm_1'], DAILY_EVENTS, ['discharge_arm_1']),
+                'fields'     => [
+                    'record_id',
+                    'enr_study_arm', 'enr_hosp_code', 'enr_baby_dob', 'enr_consent_granted',
+                    'baby_eligible_enroll', 'baby_birth_wt_hosp', 'baby_weight_nicu', 'baby_datetime_admission',
+                    'dcm_datetime', 'dcm_avg_wt', 'dcm_newborn_weight_1', 'dcm_newborn_weight_2', 'dcm_newborn_weight_3',
+                    'dcm_wt_verify', 'dcm_baby_discharged',
+                    'dis_avg_wt', 'dis_baby_weight_1', 'dis_baby_weight_2', 'dis_baby_weight_3', 'dis_datetime',
+                ],   // = WeightChain::FIELDS
+            ],
+            // Section 9: CMP checklist (CmpChecklist). All enrolled babies up to date_to
+            // (only discharge + other-forms rows, so the pull stays small).
+            'cmp' => [
+                'chunk_size' => 200,
+                'events'     => ['discharge_arm_1', 'other_forms_arm_1'],
+                'fields'     => [
+                    'record_id', 'cmp_start_time', 'cmp_checklist_complete',
+                    'cmp_bf_councel', 'cmp_no_bf_councel', 'cmp_kmc_councel', 'cmp_no_kmc_councel',
+                    'cmp_thermal_care', 'cmp_no_thermal_care', 'cmp_min_handling', 'cmp_no_min_handling',
+                    'cmp_asceptic_practie', 'cmp_no_aceptic_practice', 'cmp_oth_care', 'cmp_no_other_care',
+                    'dis_in_hosp', 'dis_datetime', 'dis_discharge_type', 'dis_age_discharge',
+                    'dis_post_28_datetime', 'dis_post_28_discharge_type',
+                    'pd_datetime', 'protocol_deviation_form_complete', 'sw_datetime',
+                ],   // = CmpChecklist::FIELDS
+            ],
         ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | WEIGHT CHECK — daily weight change and reasons (dcm_wt_verify)
+    |--------------------------------------------------------------------------
+    | Every weight comparison of every enrolled baby, in order:
+    |   birth weight -> admission weight -> daily weights (dcm_avg_wt) -> discharge (dis_avg_wt)
+    | Allowance 20 g/day up to Day 3, 40 g/day after. Rules: Aggregator/WeightChain.php.
+    | A comparison counts in the period when its later weight is dated in the period.
+    |
+    |   ?project=Emollient&report=WeightCheck&format=html
+    |   ...&format=excel   (Flagged, All Steps, Per Baby)
+    |   ...&format=csv     (every comparison)
+    |   ...&sites=GSVM&date_from=2026-12-01&date_to=2026-12-15
+    |--------------------------------------------------------------------------
+    */
+    'WeightCheck' => [
+        'group'            => 'Quality & Audit',
+        'title'            => 'Weight Check — daily weight change and reasons',
+        'mode'             => 'aggregate',
+        'aggregator'       => 'weight_check',
+        'exporter'         => 'weight_check',
+        'formats'          => ['html', 'download_html', 'csv', 'excel'],
+        'site_labels_path' => __DIR__ . '/site_labels.php',
+        'date_from'        => STUDY_START,
+        'date_to'          => date('Y-m-d'),
+        'chunk_size'       => 100,
+        'events'           => array_merge(['day0_arm_1'], DAILY_EVENTS, ['discharge_arm_1']),
+        'fields'           => [
+            'record_id',
+            'enr_study_arm', 'enr_hosp_code', 'enr_baby_dob', 'enr_consent_granted',
+            'baby_eligible_enroll', 'baby_birth_wt_hosp', 'baby_weight_nicu', 'baby_datetime_admission',
+            'dcm_datetime', 'dcm_avg_wt', 'dcm_newborn_weight_1', 'dcm_newborn_weight_2', 'dcm_newborn_weight_3',
+            'dcm_wt_verify', 'dcm_baby_discharged',
+            'dis_avg_wt', 'dis_baby_weight_1', 'dis_baby_weight_2', 'dis_baby_weight_3', 'dis_datetime',
+        ],   // = WeightChain::FIELDS
     ],
 
 

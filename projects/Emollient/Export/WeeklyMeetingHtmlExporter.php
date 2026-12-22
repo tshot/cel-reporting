@@ -78,7 +78,8 @@ class WeeklyMeetingHtmlExporter implements ExporterInterface
         // Build ordered site columns from all five sections
         $allSites = [];
         foreach ([$prescreening, $screening, $discharge, $sepsis, $emollient,
-                  $payload['antenatal'] ?? [], $payload['gaSource'] ?? []] as $sectionData) {
+                  $payload['antenatal'] ?? [], $payload['gaSource'] ?? [],
+                  $payload['weight'] ?? [], $payload['cmp'] ?? []] as $sectionData) {
             foreach ($sectionData as $siteCounts) {
                 foreach (array_keys($siteCounts) as $site) {
                     if ($site !== 'Total') $allSites[$site] = true;
@@ -195,10 +196,7 @@ class WeeklyMeetingHtmlExporter implements ExporterInterface
             ($sn['exclusive'] ?? true)
                 ? 'Suspected excludes babies also confirmed in the period, so Confirmed + Suspected = distinct babies (add &amp;sepsis_exclusive=0 to the URL to count them in both).'
                 : 'A baby with both impressions in the period is counted in both Confirmed and Suspected (remove &amp;sepsis_exclusive=0 from the URL to count each baby once).',
-            'Earlier cases: impression on a form before the period start, however long ago. Confirmed earlier = blood culture, then its result, still missing. '
-          . 'Suspected earlier (never confirmed) = CBC or CRP not done, or its TLC / CRP result still missing. &ldquo;Recorded / received this period&rdquo; = entered on a form dated in this period; '
-          . 'a value typed into an old form cannot be dated, so such a baby drops out of the list instead.',
-            'Baby-wise detail: Excel sheets &ldquo;Sepsis PerBaby&rdquo;, &ldquo;Sepsis Forms&rdquo; and &ldquo;Sepsis Backlog&rdquo; (days since impression, oldest first).',
+            'Only babies with a Confirmed / Suspected impression in this period are shown. Baby-wise detail: Excel sheets &ldquo;Sepsis PerBaby&rdquo; and &ldquo;Sepsis Forms&rdquo;.',
             !empty($sn['undated']) ? (int)$sn['undated'] . ' Confirmed / Suspected form(s) with no nss_datetime were not counted.' : '',
             !empty($sn['no_site']) ? (int)$sn['no_site'] . ' baby(ies) with no site were not counted.' : '',
             !empty($sn['other_result_codes'])
@@ -263,10 +261,48 @@ class WeeklyMeetingHtmlExporter implements ExporterInterface
         ])
     );
 
+    // ── Section 8: Weight change ─────────────────────────────────────────────
+    echo $this->renderMetaSection(
+        title:      'Weight Change',
+        dateField:  'date of the later weight (dcm_datetime / dis_datetime / baby_datetime_admission)',
+        dateRange:  $dateRange,
+        data:       $payload['weight'] ?? [],
+        meta:       $payload['weightMeta'] ?? [],
+        columns:    $columns,
+        siteLabels: $siteLabels,
+        notes:      array_filter([
+            $errNote('weight', 'Weight'),
+            'Enrolled babies. Weights compared in order: birth → admission → each daily weight (Day 1–28, day = REDCap event) → discharge (when a daily form says discharged = Yes); '
+          . 'a day without a weight is skipped and the next weight is compared with the last one measured. '
+          . 'Appreciable = change above 20 g per day up to Day 3 and 40 g per day after, added up over the days between. Counts are comparisons (first row: babies).',
+            "Reason (dcm_wt_verify) on the later day&rsquo;s daily form; Birth &rarr; Admission and last day &rarr; Discharge have no reason field. &ldquo;REDCap did not ask&rdquo; = the form&rsquo;s branching hides the reason box (Day 1, Day 4, or the previous day not weighed). "
+          . 'Doubtful = only a date, only a number, under 4 characters, a placeholder, or only &ldquo;weight correct / verified&rdquo; without saying why it changed. Reason text and comment: Excel sheet &ldquo;Weight Flags&rdquo;; full trail: report &ldquo;Weight Check&rdquo;.',
+        ])
+    );
+
+    // ── Section 9: CMP checklist ─────────────────────────────────────────────
+    $cmpStart = date('j M Y', strtotime(\CEL\Projects\Emollient\Aggregator\CmpChecklist::FORM_START));
+    echo $this->renderMetaSection(
+        title:      'CMP Checklist (Common Minimum Package)',
+        dateField:  'status as on the period end',
+        dateRange:  $dateRange,
+        data:       $payload['cmp'] ?? [],
+        meta:       $payload['cmpMeta'] ?? [],
+        columns:    $columns,
+        siteLabels: $siteLabels,
+        notes:      array_filter([
+            $errNote('cmp', 'CMP'),
+            "Enrolled babies in hospital at any time in the period (babies who left before the period start are not listed; the form is in use from {$cmpStart}). Due from Day 1, to be finished on or before discharge; also for babies who died on Day 3 or later. "
+          . 'Done = form status Complete and every question answered (with the reason for each No). Probable due = Day 1 reached, still in hospital, not done. '
+          . 'Missed = discharged or died without a complete CMP. &ldquo;This period&rdquo; = CMP start time / exit date in the period. List: Excel sheet &ldquo;CMP Checklist&rdquo;.',
+        ])
+    );
+
     // ── Timing footer (screen only) ──────────────────────────────────────────
     if ($tm) {
         $parts = ['Main REDCap pull + sections 1–3: ' . ($tm['main_seconds'] ?? '?') . ' s'];
-        foreach (['sepsis' => 'Sepsis pull', 'emollient' => 'Emolliation pull', 'baseline' => 'Baseline pull'] as $part => $lbl) {
+        foreach (['sepsis' => 'Sepsis pull', 'emollient' => 'Emolliation pull', 'baseline' => 'Baseline pull',
+                  'weight' => 'Weight pull', 'cmp' => 'CMP pull'] as $part => $lbl) {
             if (!isset($tm["{$part}_seconds"])) continue;
             $parts[] = "{$lbl}: " . $tm["{$part}_seconds"] . ' s for ' . (int)$tm["{$part}_babies"]
                      . ' babies (' . (int)$tm["{$part}_rows"] . ' rows)';

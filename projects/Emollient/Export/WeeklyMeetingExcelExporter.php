@@ -17,7 +17,6 @@ use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
  *   4. 29-Day Follow-up  — day_28_follow_up_form (fu28_datetime)
  *   5. Sepsis PerBaby    — one row per baby with confirmed / suspected sepsis (nss_datetime)
  *   6. Sepsis Forms      — every sepsis form in each counted baby's test window, for checking
- *   7. Sepsis Backlog    — earlier cases still missing culture / result (confirmed) or CRP / TLC (suspected)
  *   8. Emollient PerBaby — one row per baby with >= 1 stopped instance (int_datetime)
  *   9. Emollient Stopped — one row per stopped emolliation instance (int_datetime)
  *  10. Antenatal Steroid — one row per baby with Maternal History in period (mat_start_time)
@@ -25,7 +24,7 @@ use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
  *
  * Reads from payload keys produced by WeeklyMeetingAggregator:
  *   rawPrescreening, rawDischarge, rawDay28Status, rawFollowup29,
- *   rawSepsisPerBaby, rawSepsisForms, rawSepsisBacklog, rawEmolPerBaby, rawEmolStopped,
+ *   rawSepsisPerBaby, rawSepsisForms, rawEmolPerBaby, rawEmolStopped,
  *   rawAntenatal, rawGaSource
  */
 class WeeklyMeetingExcelExporter implements ExporterInterface
@@ -201,8 +200,6 @@ class WeeklyMeetingExcelExporter implements ExporterInterface
                                     'meta' => "neonatal_sepsis_screening  |  One row per baby with confirmed / suspected sepsis  |  Date filter: nss_datetime {$p}"],
             'Sepsis Forms'      => ['rows' => $payload['rawSepsisForms']   ?? [], 'colour' => 'A61C3C',
                                     'meta' => "neonatal_sepsis_screening  |  Every form in each counted baby's test window (for checking)  |  Up to {$dateTo}"],
-            'Sepsis Backlog'    => ['rows' => $payload['rawSepsisBacklog'] ?? [], 'colour' => 'A61C3C',
-                                    'meta' => "neonatal_sepsis_screening  |  Earlier cases (impression before {$dateFrom}) still missing a culture, result, CRP or TLC at period start  |  Status as of {$dateTo}"],
             'Emollient PerBaby' => ['rows' => $payload['rawEmolPerBaby']   ?? [], 'colour' => '0E7C7B',
                                     'meta' => "daily_interventionemolliation_form  |  One row per baby with >= 1 instance not emolliated  |  Date filter: int_datetime {$p}"],
             'Emollient Stopped' => ['rows' => $payload['rawEmolStopped']   ?? [], 'colour' => '0E7C7B',
@@ -211,6 +208,10 @@ class WeeklyMeetingExcelExporter implements ExporterInterface
                                     'meta' => "maternal_history_module  |  One row per baby; Marked = mat_antenatal_steriod Y  |  Date filter: mat_start_time {$p}"],
             'GA Source'         => ['rows' => $payload['rawGaSource']      ?? [], 'colour' => '6B4C9A',
                                     'meta' => "baseline_information_module  |  Babies WITHOUT a 1st-trimester USG (no USG, 2nd / 3rd trimester, or trimester not marked)  |  Date filter: base_datetime {$p}"],
+            'Weight Flags'      => ['rows' => $payload['rawWeightFlagged'] ?? [], 'colour' => 'B8860B',
+                                    'meta' => "Weight comparisons that are not simply within allowance (20 g/day to Day 3, 40 g/day after), with the reason (dcm_wt_verify) and a comment  |  Later weight dated {$p}"],
+            'CMP Checklist'     => ['rows' => $payload['rawCmp']           ?? [], 'colour' => '1F7A4D',
+                                    'meta' => "cmp_checklist  |  Enrolled babies in hospital at any time in {$p}  |  Status as on {$dateTo}"],
         ];
     }
 

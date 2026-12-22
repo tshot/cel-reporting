@@ -1,0 +1,358 @@
+<?php
+
+namespace CEL\Projects\Emollient\Aggregator;
+
+/**
+ * WeightChain — weight-change check for enrolled Emollient babies.
+ *
+ * Shared by the Weight Check report (WeightCheckAggregator) and the Weekly
+ * Meeting "Weight Change" section, so both always agree.
+ *
+ * Weights compared in order, skipping any that were not measured:
+ *   Birth weight      baby_birth_wt_hosp   (screening instance with baby_eligible_enroll = Yes), Day 0
+ *   Admission weight  baby_weight_nicu     (same instance), Day 0
+ *   Daily weights     dcm_avg_wt           (day1_arm_1 .. day28_arm_1; day = the REDCap event)
+ *   Discharge weight  dis_avg_wt           only when a daily form has dcm_baby_discharged = Y;
+ *                                          its day = the first such daily form
+ * A missing daily weight is skipped: the next weight is compared with the last one measured.
+ *
+ * Allowance (study rule, Dec 2026): 20 g for each day up to Day 3, 40 g for each day after,
+ * summed over the days between the two weights; same-day comparisons get one day's allowance.
+ * Gain and loss are treated alike (absolute change).
+ *
+ * Reason (dcm_wt_verify, free text on the later day's daily form):
+ *   expected for steps that end on a daily form dated (dcm_datetime) on or after REASON_FROM;
+ *   never expected for Birth -> Admission or last daily -> Discharge (no reason field there).
+ *
+ * Doubtful reason: only a date, only a number, under 4 characters, a placeholder (NA, ok, done),
+ * or text that only says the weight is correct ("weight correct", "weight verified", "rechecked").
+ *
+ * "REDCap asked" mirrors the branching logic of dcm_wt_verify in the project (Dec 2026):
+ *   [event-number] > 3 and [event-number] < 6 and abs(dcm_wt_compare) > 20
+ *   or [event-number] > 6 and abs(dcm_wt_compare) > 40
+ *   where dcm_wt_compare = this day's dcm_avg_wt - the PREVIOUS EVENT's dcm_avg_wt.
+ * With dayN_arm_1 = event number N + EVENT_NO_OFFSET, REDCap asks on Days 2-3 (20 g) and
+ * Day 5 onwards (40 g) only, never on Day 1 or Day 4, and never when the previous day has no weight.
+ */
+final class WeightChain
+{
+    public const REASON_FROM     = '2026-11-25';
+    public const EVENT_NO_OFFSET = 2;          // day0_arm_1 = 1, baseline_arm_1 = 2, day1_arm_1 = 3
+    public const ALLOW_EARLY     = 20;         // g per day, Day 1-3
+    public const ALLOW_LATE      = 40;         // g per day, Day 4+
+    public const EARLY_LAST_DAY  = 3;
+
+    /** Words that only confirm the weight; a reason made of these alone is not a reason (Dec 2026). */
+    private const CONFIRM_WORDS = [
+        'baby', 'babys', 'weight', 'weights', 'wt', 'wgt', 'is', 'was', 'are', 'the', 'has', 'been', 'and', 'it', 'again', 're',
+        'correct', 'correctly', 'right', 'ok', 'okay', 'fine', 'proper', 'properly', 'accurate', 'actual',
+        'verified', 'verify', 'checked', 'check', 'rechecked', 'recheck', 'confirmed', 'confirm', 'cross', 'crosschecked',
+        'measured', 'remeasured', 'taken', 'retaken', 'repeated', 'same', 'true', 'yes',
+    ];
+
+    public const S_WITHIN        = 'Within allowance';
+    public const S_WITHIN_REASON = 'Within allowance, reason entered';
+    public const S_REASON        = 'Appreciable, reason given';
+    public const S_DOUBTFUL      = 'Appreciable, reason doubtful';
+    public const S_MISSING       = 'Appreciable, reason missing';
+    public const S_NOT_ASKED     = 'Appreciable, REDCap did not ask';
+    public const S_NO_FIELD      = 'Appreciable, no reason field';
+    public const S_BEFORE        = 'Appreciable, before reason start';
+
+    /** Fields each source needs (for reports.php). */
+    public const FIELDS = [
+        'record_id',
+        'enr_study_arm', 'enr_hosp_code', 'enr_baby_dob', 'enr_consent_granted',
+        'baby_eligible_enroll', 'baby_birth_wt_hosp', 'baby_weight_nicu', 'baby_datetime_admission',
+        'dcm_datetime', 'dcm_avg_wt', 'dcm_newborn_weight_1', 'dcm_newborn_weight_2', 'dcm_newborn_weight_3',
+        'dcm_wt_verify', 'dcm_baby_discharged',
+        'dis_avg_wt', 'dis_baby_weight_1', 'dis_baby_weight_2', 'dis_baby_weight_3', 'dis_datetime',
+    ];
+
+    // =========================================================================
+    // Collection — one REDCap row at a time into $babies[record_id]
+    // =========================================================================
+
+    public static function collectRow(array &$babies, array $row, string $pk = 'record_id'): void
+    {
+        $id = trim((string)($row[$pk] ?? ''));
+        if ($id === '') return;
+        $ev  = $row['redcap_event_name'] ?? '';
+        $rep = $row['redcap_repeat_instrument'] ?? '';
+        $v   = fn(string $f) => trim((string)($row[$f] ?? ''));
+
+        if ($ev === 'day0_arm_1' && $rep === '') {
+            if ($v('enr_study_arm') !== '') {
+                $babies[$id]['arm']  = $v('enr_study_arm');
+                $babies[$id]['site'] = $v('enr_hosp_code');
+                $babies[$id]['dob']  = self::ymd($v('enr_baby_dob'));
+            }
+            return;
+        }
+        if ($ev === 'day0_arm_1' && $rep === 'baby_prescreening_and_screening_form') {
+            if (strcasecmp($v('baby_eligible_enroll'), 'Yes') !== 0) return;
+            $babies[$id]['birth_wt'] = self::wt($v('baby_birth_wt_hosp'));
+            $babies[$id]['adm_wt']   = self::wt($v('baby_weight_nicu'));
+            $babies[$id]['adm_date'] = self::ymd($v('baby_datetime_admission'));
+            return;
+        }
+        if (preg_match('/^day(\d+)_arm_\d+$/', $ev, $m) && (int)$m[1] >= 1 && (int)$m[1] <= 28 && $rep === '') {
+            $n  = (int)$m[1];
+            $wt = self::wt($v('dcm_avg_wt'))
+               ?? self::mean([$v('dcm_newborn_weight_1'), $v('dcm_newborn_weight_2'), $v('dcm_newborn_weight_3')]);
+            $babies[$id]['daily'][$n] = [
+                'wt'         => $wt,
+                'reason'     => $v('dcm_wt_verify'),
+                'date'       => self::ymd($v('dcm_datetime')),
+                'discharged' => $v('dcm_baby_discharged') === 'Y',
+            ];
+            return;
+        }
+        if ($ev === 'discharge_arm_1') {
+            $babies[$id]['dis_wt']   = self::wt($v('dis_avg_wt'))
+                ?? self::mean([$v('dis_baby_weight_1'), $v('dis_baby_weight_2'), $v('dis_baby_weight_3')]);
+            $babies[$id]['dis_date'] = self::ymd($v('dis_datetime'));
+        }
+    }
+
+    // =========================================================================
+    // The chain of comparisons for one baby
+    // =========================================================================
+
+    /** @return array<int, array> one row per comparison step */
+    public static function steps(string $id, array $b): array
+    {
+        if (($b['arm'] ?? '') === '') return [];            // enrolled babies only
+        $dob    = $b['dob'] ?? '';
+        $daily  = $b['daily'] ?? [];
+        ksort($daily);
+        $dayDate = fn(int $n) => $dob !== '' ? date('Y-m-d', strtotime("{$dob} +{$n} days")) : '';
+
+        // Discharge day = first daily form marked discharged
+        $disDay = null;
+        foreach ($daily as $n => $d) { if ($d['discharged']) { $disDay = $n; break; } }
+
+        $points = [];
+        if (($b['birth_wt'] ?? null) !== null) $points[] = ['pt' => 'Birth',     'day' => 0, 'wt' => $b['birth_wt'], 'date' => $dob,  'kind' => 'birth'];
+        if (($b['adm_wt']   ?? null) !== null) $points[] = ['pt' => 'Admission', 'day' => 0, 'wt' => $b['adm_wt'],   'date' => ($b['adm_date'] ?? '') ?: $dob, 'kind' => 'adm'];
+        foreach ($daily as $n => $d) {
+            if ($disDay !== null && $n > $disDay) break;
+            if ($d['wt'] === null) continue;
+            $points[] = ['pt' => "Day {$n}", 'day' => $n, 'wt' => $d['wt'], 'date' => $d['date'] ?: $dayDate($n),
+                         'kind' => 'daily', 'reason' => $d['reason'], 'form_date' => $d['date']];
+        }
+        // A reason typed on a daily form whose weight is missing cannot be compared: ignored here.
+        if ($disDay !== null && ($b['dis_wt'] ?? null) !== null) {
+            $points[] = ['pt' => 'Discharge', 'day' => $disDay, 'wt' => $b['dis_wt'],
+                         'date' => ($b['dis_date'] ?? '') ?: $dayDate($disDay), 'kind' => 'dis'];
+        }
+
+        $steps = [];
+        for ($i = 1; $i < count($points); $i++) {
+            $a = $points[$i - 1];
+            $z = $points[$i];
+            $change   = round($z['wt'] - $a['wt'], 1);
+            $allowed  = self::allowance($a['day'], $z['day']);
+            $apprec   = abs($change) > $allowed;
+            $reason   = $z['kind'] === 'daily' ? (string)$z['reason'] : '';
+            $doubt    = $reason !== '' ? self::reasonProblem($reason) : null;
+
+            $hasField = $z['kind'] === 'daily';
+            $formDate = $z['form_date'] ?? '';
+            $refDate  = $formDate !== '' ? $formDate : $z['date'];
+            $expected = $hasField && $refDate !== '' && $refDate >= self::REASON_FROM;
+            $asked    = $hasField ? self::redcapAsks($a, $z) : null;
+
+            if (!$apprec) {
+                $status = $reason !== '' ? self::S_WITHIN_REASON : self::S_WITHIN;
+            } elseif (!$hasField) {
+                $status = self::S_NO_FIELD;
+            } elseif ($reason !== '') {
+                $status = $doubt === null ? self::S_REASON : self::S_DOUBTFUL;
+            } elseif (!$expected) {
+                $status = self::S_BEFORE;
+            } else {
+                $status = $asked ? self::S_MISSING : self::S_NOT_ASKED;
+            }
+
+            $comment = [];
+            if ($doubt !== null && $apprec) $comment[] = $doubt;
+            if ($apprec && $hasField && !$asked && $reason === '' && $expected) {
+                $comment[] = self::whyNotAsked($a, $z);
+            }
+            if ($z['kind'] === 'daily' && ($z['form_date'] ?? '') === '') $comment[] = 'dcm_datetime blank: date taken from DOB + day';
+
+            $steps[] = [
+                'record_id'   => $id,
+                'site'        => $b['site'] ?? '',
+                'arm'         => $b['arm'] ?? '',
+                'step'        => $a['pt'] . ' → ' . $z['pt'],
+                'from_day'    => $a['day'],
+                'from_wt_g'   => $a['wt'],
+                'to_day'      => $z['day'],
+                'to_wt_g'     => $z['wt'],
+                'to_date'     => $z['date'],
+                'days_apart'  => $z['day'] - $a['day'],
+                'change_g'    => $change,
+                'allowed_g'   => $allowed,
+                'appreciable' => $apprec ? 'Y' : 'N',
+                'redcap_asked'=> $asked === null ? '' : ($asked ? 'Y' : 'N'),
+                'reason'      => $reason,
+                'status'      => $status,
+                'comment'     => implode('; ', $comment),
+            ];
+        }
+        return $steps;
+    }
+
+    /** Allowance in grams between two study days. */
+    public static function allowance(int $fromDay, int $toDay): int
+    {
+        if ($toDay <= $fromDay) return $toDay <= self::EARLY_LAST_DAY ? self::ALLOW_EARLY : self::ALLOW_LATE;
+        $g = 0;
+        for ($d = $fromDay + 1; $d <= $toDay; $d++) {
+            $g += $d <= self::EARLY_LAST_DAY ? self::ALLOW_EARLY : self::ALLOW_LATE;
+        }
+        return $g;
+    }
+
+    /** Would the project's branching logic have shown dcm_wt_verify for this step? */
+    private static function redcapAsks(array $a, array $z): bool
+    {
+        // REDCap compares only with the previous event's daily weight
+        if ($a['kind'] !== 'daily' || $a['day'] !== $z['day'] - 1) return false;
+        $e    = $z['day'] + self::EVENT_NO_OFFSET;
+        $diff = abs($z['wt'] - $a['wt']);
+        return ($e > 3 && $e < 6 && $diff > 20) || ($e > 6 && $diff > 40);
+    }
+
+    private static function whyNotAsked(array $a, array $z): string
+    {
+        $e = $z['day'] + self::EVENT_NO_OFFSET;
+        if ($a['kind'] === 'adm')                      return 'REDCap does not ask for a reason on Day 1 (compared with admission weight)';
+        if ($a['kind'] === 'daily' && $a['day'] !== $z['day'] - 1) return 'Previous day not weighed: REDCap compares only with the previous day';
+        if ($e === 6)                                  return 'REDCap branching skips Day 4 (event number 6)';
+        if ($e > 3 && $e < 6)                          return 'Change within REDCap\'s 20 g check but above the study allowance';
+        return 'Change within REDCap\'s 40 g check but above the study allowance';
+    }
+
+    /**
+     * null when the free-text reason looks like a real reason,
+     * otherwise a short comment for the detailed report.
+     */
+    public static function reasonProblem(string $r): ?string
+    {
+        $t = trim(preg_replace('/\s+/', ' ', $r));
+        $l = strtolower($t);
+        if ($t === '') return 'Blank';
+        if (preg_match('~^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}([ T]\d{1,2}[:.]\d{2}([:.]\d{2})?)?$~', $t)) return 'Reason is a date';
+        if (preg_match('~\b\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\b~', $t) && strlen(preg_replace('~[\d\s/.:\-]~', '', $t)) < 6) return 'Reason is mostly a date';
+        if (preg_match('/^[\d\s.,+\-gGmMsS]+$/', $t)) return 'Reason is only a number';
+        if (in_array(rtrim($l, '.!'), ['na', 'n/a', 'nil', 'none', 'no', 'yes', 'ok', 'okay', 'done', 'nothing', 'same', 'reason', 'test', '-', '--', '.', '..', 'x', 'xx'], true)) {
+            return 'Placeholder text, not a reason';
+        }
+        if (mb_strlen($t) < 4) return 'Too short to be a reason';
+        // Only says the weight is right ("weight correct", "weight verified", "rechecked") — not a reason
+        $rest = preg_replace('/\b(' . implode('|', self::CONFIRM_WORDS) . ')\b/u', ' ', $l);
+        if (trim(preg_replace('/[^a-z0-9]+/', ' ', $rest)) === '') return 'Only says the weight is correct, not why it changed';
+        return null;
+    }
+
+    // =========================================================================
+    // Summary counts (metric-major: [metric][site] + 'Total')
+    // =========================================================================
+
+    public static function meta(): array
+    {
+        return [
+            'wt_babies'       => ['label' => 'Babies with weight comparisons',           'role' => 'primary', 'section' => 'Weight comparisons'],
+            'wt_steps'        => ['label' => 'Weight comparisons',                       'role' => 'primary', 'section' => 'Weight comparisons'],
+            'wt_appreciable'  => ['label' => 'Appreciable change (beyond allowance)',    'role' => 'sub',     'section' => 'Weight comparisons', 'pct_of' => 'wt_steps'],
+            'wt_app_reason'   => ['label' => 'Reason given',                             'role' => 'sub2',    'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
+            'wt_app_doubtful' => ['label' => 'Reason doubtful (date, number, placeholder, "weight correct")', 'role' => 'sub2', 'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
+            'wt_app_missing'  => ['label' => 'Reason missing (REDCap asked)',            'role' => 'sub2',    'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
+            'wt_app_not_asked'=> ['label' => 'Reason missing (REDCap did not ask)',      'role' => 'sub2',    'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
+            'wt_app_no_field' => ['label' => 'Birth→Admission or last day→Discharge (no reason field)', 'role' => 'sub2', 'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
+            'wt_app_before'   => ['label' => 'Before ' . date('j M Y', strtotime(self::REASON_FROM)) . ' (reason not required)', 'role' => 'sub2', 'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
+            'wt_within_reason'=> ['label' => 'Reason entered although within allowance', 'role' => 'sub',     'section' => 'Weight comparisons', 'pct_of' => 'wt_steps'],
+        ];
+    }
+
+    private const STATUS_METRIC = [
+        self::S_REASON        => 'wt_app_reason',
+        self::S_DOUBTFUL      => 'wt_app_doubtful',
+        self::S_MISSING       => 'wt_app_missing',
+        self::S_NOT_ASKED     => 'wt_app_not_asked',
+        self::S_NO_FIELD      => 'wt_app_no_field',
+        self::S_BEFORE        => 'wt_app_before',
+        self::S_WITHIN_REASON => 'wt_within_reason',
+    ];
+
+    /** Counts for the given steps (already filtered to the period). */
+    public static function summarise(array $steps): array
+    {
+        $out = [];
+        foreach (array_keys(self::meta()) as $m) $out[$m] = ['Total' => 0];
+        $babies = [];
+        foreach ($steps as $s) {
+            $site = $s['site'] !== '' ? $s['site'] : '(no site)';
+            $babies[$site][$s['record_id']] = true;
+            $babies['Total'][$s['record_id']] = true;
+            self::inc($out, 'wt_steps', $site);
+            if ($s['appreciable'] === 'Y') self::inc($out, 'wt_appreciable', $site);
+            if (isset(self::STATUS_METRIC[$s['status']])) self::inc($out, self::STATUS_METRIC[$s['status']], $site);
+        }
+        foreach ($babies as $site => $ids) $out['wt_babies'][$site] = count($ids);
+        return $out;
+    }
+
+    /** Steps that need a look: appreciable, or a reason entered without need. */
+    public static function flagged(array $steps): array
+    {
+        return array_values(array_filter($steps, fn($s) => $s['status'] !== self::S_WITHIN));
+    }
+
+    public static function inPeriod(array $steps, ?string $from, ?string $to): array
+    {
+        return array_values(array_filter($steps, function ($s) use ($from, $to) {
+            $d = $s['to_date'];
+            if ($d === '') return !$from && !$to;
+            return (!$from || $d >= $from) && (!$to || $d <= $to);
+        }));
+    }
+
+    // =========================================================================
+    // Helpers
+    // =========================================================================
+
+    private static function inc(array &$out, string $m, string $site): void
+    {
+        $out[$m][$site]  = ($out[$m][$site] ?? 0) + 1;
+        $out[$m]['Total']++;
+    }
+
+    public static function wt($v): ?float
+    {
+        $v = trim((string)$v);
+        if ($v === '' || !is_numeric($v)) return null;
+        $f = (float)$v;
+        return ($f <= 0 || $f > 10000) ? null : round($f, 1);
+    }
+
+    private static function mean(array $vals): ?float
+    {
+        $w = array_values(array_filter(array_map([self::class, 'wt'], $vals), fn($x) => $x !== null));
+        return $w ? round(array_sum($w) / count($w), 1) : null;
+    }
+
+    /** Any REDCap date/datetime (Y-m-d or d-m-Y, with or without time) -> Y-m-d, '' if not a date. */
+    public static function ymd(string $raw): string
+    {
+        $raw = trim($raw);
+        if ($raw === '') return '';
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $raw, $m)) return "{$m[1]}-{$m[2]}-{$m[3]}";
+        if (preg_match('/^(\d{2})[-\/](\d{2})[-\/](\d{4})/', $raw, $m)) return "{$m[3]}-{$m[2]}-{$m[1]}";
+        $t = strtotime($raw);
+        return $t ? date('Y-m-d', $t) : '';
+    }
+}
