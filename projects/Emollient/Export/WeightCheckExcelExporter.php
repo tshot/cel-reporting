@@ -6,6 +6,7 @@ use CEL\Shared\Domain\Export\ExporterInterface;
 
 /**
  * WeightCheckExcelExporter — Weight Check report as Excel.
+ *   To Correct (all) + one sheet per site: field, value entered, error, what to do
  *   Flagged      comparisons that are not simply within allowance (with reason and comment)
  *   All Steps    every comparison in the period
  *   Per Baby     one row per baby with counts and the weight trail
@@ -21,7 +22,16 @@ class WeightCheckExcelExporter implements ExporterInterface
         $period = ($p['period']['date_from'] ?? 'start') . ' to ' . ($p['period']['date_to'] ?? date('Y-m-d'));
         $rule   = 'Allowance 20 g/day up to Day 3, 40 g/day after; reason (dcm_wt_verify) expected on daily forms from '
                 . date('j M Y', strtotime(\CEL\Projects\Emollient\Aggregator\WeightChain::REASON_FROM));
-        $xlsx = XlsxSheets::build([
+        // "To Correct": all sites, then one sheet per site (site → baby → day); see WeightCheckAggregator::corrections()
+        $fix   = $p['corrections'] ?? [];
+        $defs  = ['To Correct (all)' => ['rows' => $fix, 'colour' => 'C00000',
+                  'meta' => "What to correct, site → baby → day: field, value entered, error, what to do  |  reason missing (REDCap asked), reason doubtful, likely entry error  |  {$period}"]];
+        foreach (array_values(array_unique(array_column($fix, 'site'))) as $site) {
+            $name = mb_substr('Correct ' . preg_replace('#[\\\\/?*\[\]:]#', '', $site === '' ? 'no site' : $site), 0, 31);
+            $defs[$name] = ['rows' => array_values(array_filter($fix, fn($r) => $r['site'] === $site)), 'colour' => 'C00000',
+                            'meta' => "Site {$site}: what to correct, baby → day  |  {$period}"];
+        }
+        $xlsx = XlsxSheets::build($defs + [
             'Flagged'   => ['rows' => $p['flagged'] ?? [], 'colour' => 'A61C3C', 'meta' => "Weight comparisons needing a look  |  {$rule}  |  Later weight dated {$period}"],
             'All Steps' => ['rows' => $p['steps']   ?? [], 'colour' => '2E75B6', 'meta' => "Every weight comparison  |  {$rule}  |  Later weight dated {$period}"],
             'Per Baby'  => ['rows' => $p['babies']  ?? [], 'colour' => '375623', 'meta' => "One row per enrolled baby with comparisons in {$period}"],

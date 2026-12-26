@@ -95,6 +95,7 @@ class WeightCheckAggregator extends AbstractAggregator
             'chart'       => $chart,
             'byDc'        => $this->byDataCollector($steps),
             'reasons'     => $this->reasonsEntered($steps),
+            'corrections' => self::corrections($steps),
             'weekly'      => $this->weeklyTrend($steps),
             'histogram'   => $this->histogram($steps),
             'summary'     => WeightChain::summarise($steps),
@@ -105,6 +106,61 @@ class WeightCheckAggregator extends AbstractAggregator
             'notes'       => $notes + ['seconds' => round(microtime(true) - $t0, 1)],
             'period'      => ['date_from' => $this->dateFrom, 'date_to' => $this->dateTo],
         ];
+    }
+
+    /**
+     * What a site has to correct, one row per issue, sorted site → baby → day.
+     *   Reason missing (REDCap asked) / Reason doubtful → dcm_wt_verify on that day's Daily Monitoring form
+     *   Likely entry error → the later weight (and the earlier one, shown for reference) against the register
+     * Not listed: REDCap did not ask (the box was hidden; nothing the site can fill), no reason field, before 25 Nov.
+     */
+    public static function corrections(array $steps): array
+    {
+        $wtField = fn(string $pt) => match (true) {
+            $pt === 'Birth'     => 'baby_birth_wt_hosp (Screening)',
+            $pt === 'Admission' => 'baby_weight_nicu (Screening)',
+            $pt === 'Discharge' => 'dis_baby_weight_1–3 / dis_avg_wt (Discharge)',
+            default             => 'dcm_newborn_weight_1–3 / dcm_avg_wt (Daily Monitoring, ' . $pt . ')',
+        };
+        $out = [];
+        foreach ($steps as $s) {
+            [$fromPt, $toPt] = array_pad(explode(' → ', $s['step']), 2, '');
+            $chg  = ($s['change_g'] > 0 ? '+' : '') . round($s['change_g']) . ' g';
+            $span = $s['days_apart'] . ' day' . ($s['days_apart'] == 1 ? '' : 's');
+            $base = [
+                'site'           => $s['site'],
+                'record_id'      => $s['record_id'],
+                'arm'            => $s['arm'],
+                'day'            => $toPt,
+                'form_date'      => $s['to_date'],
+                'comparison'     => $s['step'],
+                'previous_wt_g'  => round($s['from_wt_g']),
+                'weight_g'       => round($s['to_wt_g']),
+                'change'         => "{$chg} in {$span} (allowed {$s['allowed_g']} g)",
+                'data_collector' => $s['data_collector'],
+            ];
+            if ($s['status'] === WeightChain::S_MISSING) {
+                $out[] = $base + ['field' => 'dcm_wt_verify (Daily Monitoring, ' . $toPt . ')', 'value_entered' => '(blank)',
+                    'error' => 'Weight changed beyond the allowance; no reason entered',
+                    'to_do' => 'Enter why the weight changed (e.g. feeds, stool/urine, oedema, scale), or correct the weight if it was mistyped'];
+            }
+            if ($s['status'] === WeightChain::S_DOUBTFUL) {
+                $out[] = $base + ['field' => 'dcm_wt_verify (Daily Monitoring, ' . $toPt . ')', 'value_entered' => $s['reason'],
+                    'error' => WeightChain::reasonProblem($s['reason']) ?? 'Reason doubtful',
+                    'to_do' => 'Replace with why the weight changed; a date, a number or "weight correct" is not a reason'];
+            }
+            if ($s['likely_entry_error'] === 'Y') {
+                $pct = $s['from_wt_g'] > 0 ? round(abs($s['change_g']) / max(1, $s['days_apart']) / $s['from_wt_g'] * 100) : null;
+                $out[] = $base + ['field' => $wtField($toPt), 'value_entered' => round($s['to_wt_g']) . ' g (previous ' . $fromPt . ': ' . round($s['from_wt_g']) . ' g)',
+                    'error' => 'Likely entry error: ' . $chg . ' in ' . $span . ($pct !== null ? " = {$pct}% of the weight per day" : ''),
+                    'to_do' => 'Check both weights against the register and correct the one that was mistyped'];
+            }
+        }
+        usort($out, fn($a, $b) => strnatcmp($a['site'], $b['site']) ?: strnatcmp($a['record_id'], $b['record_id'])
+                               ?: strcmp($a['form_date'], $b['form_date']) ?: strcmp($a['field'], $b['field']));
+        // column order for the sheet
+        $cols = ['site', 'record_id', 'arm', 'day', 'form_date', 'field', 'value_entered', 'error', 'to_do', 'comparison', 'previous_wt_g', 'weight_g', 'change', 'data_collector'];
+        return array_map(fn($r) => array_merge(array_flip($cols), $r), $out);
     }
 
     /**

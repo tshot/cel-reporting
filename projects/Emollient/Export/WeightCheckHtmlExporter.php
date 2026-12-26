@@ -150,6 +150,7 @@ class WeightCheckHtmlExporter implements ExporterInterface
             'weekly'  => $p['weekly'] ?? [],
             'hist'    => $p['histogram'] ?? (object)[],
             'chart'   => $p['chart'] ?: (object)[],
+            'fix'     => $p['corrections'] ?? [],
             'dc'      => array_slice(array_values(array_filter($p['byDc'] ?? [], fn($d) => $d['reason_missing_asked'] + $d['reason_doubtful'] > 0)), 0, 20),
             'early'   => WeightChain::ALLOW_EARLY, 'late' => WeightChain::ALLOW_LATE,
         ], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
@@ -240,6 +241,7 @@ class WeightCheckHtmlExporter implements ExporterInterface
       <label>Status <select id="wcStatus" onchange="wcFilter()"><option value="">All</option>{$statusOpts}</select></label>
       <label>Record <input id="wcSearch" oninput="wcFilter()" placeholder="record ID"></label>
       <span id="wcCount"></span>
+      <button class="wm-btn" onclick="wcFixExport('{$fileStem}_to_correct')" title="Site → baby → day: field, value entered, error, what to do. One sheet per site; follows the Site and Record filters">&#8659; Excel: to correct, by site</button>
       <button class="wm-btn wm-btn-secondary" onclick="wcExport('wcFlagTbl','{$fileStem}_comparisons')" title="Only the rows shown with the current filters">&#8659; Excel (rows shown)</button>
     </div>
     <div class="wm-table-wrap">
@@ -375,6 +377,28 @@ function wcExport(id, name){
     XLSX.utils.book_append_sheet(wb, ws, 'Rows shown'); XLSX.writeFile(wb, name+'.xlsx');
   } else {
     var csv='\\ufeff'+rows.map(function(r){return r.map(function(v){v=String(v);return /[",\\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;}).join(',');}).join('\\r\\n');
+    var a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'})); a.download=name+'.csv'; a.click();
+  }
+}
+// Corrections workbook: "All sites" + one sheet per site, rows site → baby → day (follows the Site and Record filters)
+var WC_FIX_COLS=[['site','Site'],['record_id','Record'],['arm','Arm'],['day','Day'],['form_date','Form date'],['field','Field to check'],
+  ['value_entered','Value entered'],['error','Error'],['to_do','What to do'],['comparison','Comparison'],['previous_wt_g','Previous weight (g)'],
+  ['weight_g','Weight (g)'],['change','Change'],['data_collector','Data collector']];
+function wcFixExport(name){
+  var s=document.getElementById('wcSite').value, q=document.getElementById('wcSearch').value.toLowerCase();
+  var rows=(WC.fix||[]).filter(function(r){ return (!s||r.site===s)&&(!q||String(r.record_id).toLowerCase().indexOf(q)!==-1); });
+  if(!rows.length){ alert('Nothing to correct for this selection.'); return; }
+  var aoa=function(list){ return [WC_FIX_COLS.map(function(c){return c[1];})].concat(list.map(function(r){ return WC_FIX_COLS.map(function(c){ return r[c[0]]==null?'':r[c[0]]; }); })); };
+  var widths=[8,10,12,10,11,34,30,40,48,22,10,10,26,16].map(function(w){return {wch:w};});
+  if(window.XLSX){
+    var wb=XLSX.utils.book_new(), add=function(nm,list){ var ws=XLSX.utils.aoa_to_sheet(aoa(list)); ws['!cols']=widths;
+      ws['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:list.length,c:WC_FIX_COLS.length-1}})};
+      XLSX.utils.book_append_sheet(wb, ws, nm.replace(/[\\\/?*\[\]:]/g,'').slice(0,31)); };
+    add('All sites', rows);
+    Array.from(new Set(rows.map(function(r){return r.site;}))).forEach(function(site){ add(site||'no site', rows.filter(function(r){return r.site===site;})); });
+    XLSX.writeFile(wb, name+(s?'_'+s:'')+'.xlsx');
+  } else {
+    var csv='\\ufeff'+aoa(rows).map(function(r){return r.map(function(v){v=String(v);return /[",\\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;}).join(',');}).join('\\r\\n');
     var a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'})); a.download=name+'.csv'; a.click();
   }
 }
