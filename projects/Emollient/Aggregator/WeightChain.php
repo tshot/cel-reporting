@@ -41,6 +41,8 @@ final class WeightChain
     public const ALLOW_EARLY     = 20;         // g per day, Day 1-3
     public const ALLOW_LATE      = 40;         // g per day, Day 4+
     public const EARLY_LAST_DAY  = 3;
+    /** Change per day of this % of the earlier weight or more = likely entry error */
+    public const ENTRY_ERROR_PCT = 10;
 
     /** Words that only confirm the weight; a reason made of these alone is not a reason (Dec 2026). */
     private const CONFIRM_WORDS = [
@@ -65,7 +67,7 @@ final class WeightChain
         'enr_study_arm', 'enr_hosp_code', 'enr_baby_dob', 'enr_consent_granted',
         'baby_eligible_enroll', 'baby_birth_wt_hosp', 'baby_weight_nicu', 'baby_datetime_admission',
         'dcm_datetime', 'dcm_avg_wt', 'dcm_newborn_weight_1', 'dcm_newborn_weight_2', 'dcm_newborn_weight_3',
-        'dcm_wt_verify', 'dcm_baby_discharged',
+        'dcm_wt_verify', 'dcm_baby_discharged', 'dcm_dc_name',
         'dis_avg_wt', 'dis_baby_weight_1', 'dis_baby_weight_2', 'dis_baby_weight_3', 'dis_datetime',
     ];
 
@@ -105,6 +107,7 @@ final class WeightChain
                 'reason'     => $v('dcm_wt_verify'),
                 'date'       => self::ymd($v('dcm_datetime')),
                 'discharged' => $v('dcm_baby_discharged') === 'Y',
+                'dc'         => $v('dcm_dc_name'),
             ];
             return;
         }
@@ -119,10 +122,12 @@ final class WeightChain
     // The chain of comparisons for one baby
     // =========================================================================
 
-    /** @return array<int, array> one row per comparison step */
-    public static function steps(string $id, array $b): array
+    /**
+     * The weights of one baby in comparison order (birth, admission, daily, discharge).
+     * @return array<int, array{pt:string, day:int, wt:float, date:string, kind:string}>
+     */
+    public static function points(array $b): array
     {
-        if (($b['arm'] ?? '') === '') return [];            // enrolled babies only
         $dob    = $b['dob'] ?? '';
         $daily  = $b['daily'] ?? [];
         ksort($daily);
@@ -139,14 +144,21 @@ final class WeightChain
             if ($disDay !== null && $n > $disDay) break;
             if ($d['wt'] === null) continue;
             $points[] = ['pt' => "Day {$n}", 'day' => $n, 'wt' => $d['wt'], 'date' => $d['date'] ?: $dayDate($n),
-                         'kind' => 'daily', 'reason' => $d['reason'], 'form_date' => $d['date']];
+                         'kind' => 'daily', 'reason' => $d['reason'], 'form_date' => $d['date'], 'dc' => $d['dc'] ?? ''];
         }
         // A reason typed on a daily form whose weight is missing cannot be compared: ignored here.
         if ($disDay !== null && ($b['dis_wt'] ?? null) !== null) {
             $points[] = ['pt' => 'Discharge', 'day' => $disDay, 'wt' => $b['dis_wt'],
                          'date' => ($b['dis_date'] ?? '') ?: $dayDate($disDay), 'kind' => 'dis'];
         }
+        return $points;
+    }
 
+    /** @return array<int, array> one row per comparison step */
+    public static function steps(string $id, array $b): array
+    {
+        if (($b['arm'] ?? '') === '') return [];            // enrolled babies only
+        $points = self::points($b);
         $steps = [];
         for ($i = 1; $i < count($points); $i++) {
             $a = $points[$i - 1];
@@ -181,6 +193,9 @@ final class WeightChain
                 $comment[] = self::whyNotAsked($a, $z);
             }
             if ($z['kind'] === 'daily' && ($z['form_date'] ?? '') === '') $comment[] = 'dcm_datetime blank: date taken from DOB + day';
+            $perDay  = abs($change) / max(1, $z['day'] - $a['day']);
+            $error   = $a['wt'] > 0 && $perDay >= $a['wt'] * self::ENTRY_ERROR_PCT / 100;
+            if ($error) $comment[] = 'Change of ' . round($perDay) . ' g/day is ' . self::ENTRY_ERROR_PCT . '% or more of the weight: likely entry error';
 
             $steps[] = [
                 'record_id'   => $id,
@@ -199,6 +214,8 @@ final class WeightChain
                 'redcap_asked'=> $asked === null ? '' : ($asked ? 'Y' : 'N'),
                 'reason'      => $reason,
                 'status'      => $status,
+                'likely_entry_error' => $error ? 'Y' : '',
+                'data_collector' => $z['kind'] === 'daily' ? (trim((string)($z['dc'] ?? '')) ?: '(name not recorded)') : '',
                 'comment'     => implode('; ', $comment),
             ];
         }
@@ -275,6 +292,7 @@ final class WeightChain
             'wt_app_no_field' => ['label' => 'Birth→Admission or last day→Discharge (no reason field)', 'role' => 'sub2', 'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
             'wt_app_before'   => ['label' => 'Before ' . date('j M Y', strtotime(self::REASON_FROM)) . ' (reason not required)', 'role' => 'sub2', 'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
             'wt_within_reason'=> ['label' => 'Reason entered although within allowance', 'role' => 'sub',     'section' => 'Weight comparisons', 'pct_of' => 'wt_steps'],
+            'wt_entry_error'  => ['label' => 'Likely entry error (change per day ' . self::ENTRY_ERROR_PCT . '% of weight or more)', 'role' => 'sub', 'section' => 'Weight comparisons', 'pct_of' => 'wt_steps'],
         ];
     }
 
@@ -301,6 +319,7 @@ final class WeightChain
             self::inc($out, 'wt_steps', $site);
             if ($s['appreciable'] === 'Y') self::inc($out, 'wt_appreciable', $site);
             if (isset(self::STATUS_METRIC[$s['status']])) self::inc($out, self::STATUS_METRIC[$s['status']], $site);
+            if (($s['likely_entry_error'] ?? '') === 'Y') self::inc($out, 'wt_entry_error', $site);
         }
         foreach ($babies as $site => $ids) $out['wt_babies'][$site] = count($ids);
         return $out;

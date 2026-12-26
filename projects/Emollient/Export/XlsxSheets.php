@@ -76,7 +76,13 @@ final class XlsxSheets
                 $excelRow = $i + 3;
                 $col = 1;
                 foreach ($headers as $h) {
-                    $ws->setCellValue(Coordinate::stringFromColumnIndex($col) . $excelRow, $row[$h] ?? '');
+                    $v = $row[$h] ?? '';
+                    if (is_string($v)) $v = self::clean($v);
+                    if (is_string($v) && $v !== '' && ($v[0] === '=' || !is_numeric($v))) {
+                        $ws->setCellValueExplicit(Coordinate::stringFromColumnIndex($col) . $excelRow, $v, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+                    } else {
+                        $ws->setCellValue(Coordinate::stringFromColumnIndex($col) . $excelRow, $v);
+                    }
                     $col++;
                 }
                 if ($i % 2 === 1) {
@@ -194,7 +200,13 @@ final class XlsxSheets
 
     private static function xe(string $s): string
     {
-        return htmlspecialchars($s, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+        return htmlspecialchars(self::clean($s), ENT_XML1 | ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    }
+
+    /** Drops control characters that are not allowed in XLSX XML (free text can contain them). */
+    private static function clean(string $s): string
+    {
+        return preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $s);
     }
 
     private static function colName(int $zeroIdx): string

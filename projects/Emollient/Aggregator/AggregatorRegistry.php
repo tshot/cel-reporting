@@ -255,6 +255,16 @@ class AggregatorRegistry
             )
         );
 
+        // Free-text Coding — frequency table + coding sheet (catalogue: FreeTextCatalogue)
+        self::register('free_text', fn($pk, $cfg) =>
+            new FreeTextAggregator(
+                $pk,
+                $cfg['site_filter'] ?? [],
+                $cfg['date_from']   ?? null,
+                $cfg['date_to']     ?? null
+            )
+        );
+
         self::register('clinical_outcomes', fn($pk, $cfg) =>
             new ClinicalOutcomesAggregator(
                 $pk,

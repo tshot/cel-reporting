@@ -18,6 +18,8 @@ use CEL\Shared\Domain\Aggregator\AbstractAggregator;
  *   steps                   every comparison in the period
  *   flagged                 comparisons that are not simply "within allowance"
  *   babies                  one row per enrolled baby with its counts
+ *   chart                   per-baby weights and steps for the chart (babies with flagged steps)
+ *   byDc / weekly / histogram  data collector table, week-by-week trend, change-per-day distribution
  *   notes                   babies without weights etc.
  */
 class WeightCheckAggregator extends AbstractAggregator
@@ -44,6 +46,7 @@ class WeightCheckAggregator extends AbstractAggregator
 
         $steps  = [];
         $babies = [];
+        $chart  = [];   // record_id => weights + steps, for the per-baby chart (babies with flagged steps)
         $notes  = ['enrolled' => 0, 'no_site' => 0, 'no_birth_wt' => 0, 'no_adm_wt' => 0, 'no_daily_wt' => 0];
         foreach ($this->babies as $id => $b) {
             if (($b['arm'] ?? '') === '') continue;
@@ -55,9 +58,17 @@ class WeightCheckAggregator extends AbstractAggregator
             if (($b['adm_wt']   ?? null) === null) $notes['no_adm_wt']++;
             if (!array_filter($b['daily'] ?? [], fn($d) => $d['wt'] !== null)) $notes['no_daily_wt']++;
 
-            $own = WeightChain::inPeriod(WeightChain::steps((string)$id, $b), $this->dateFrom, $this->dateTo);
+            $all = WeightChain::steps((string)$id, $b);
+            $own = WeightChain::inPeriod($all, $this->dateFrom, $this->dateTo);
             if (!$own) continue;
             array_push($steps, ...$own);
+            if (WeightChain::flagged($own)) {
+                $chart[(string)$id] = [
+                    'site' => $site, 'arm' => $b['arm'],
+                    'pts'  => array_map(fn($p) => [$p['pt'], $p['day'], $p['wt'], $p['date']], WeightChain::points($b)),
+                    'st'   => array_map(fn($s) => [$s['step'], $s['change_g'], $s['allowed_g'], $s['status'], $s['reason'], $s['likely_entry_error'], $s['to_date'] >= ($this->dateFrom ?? '') && $s['to_date'] <= ($this->dateTo ?? '9999')], $all),
+                ];
+            }
 
             $cnt = fn(string $st) => count(array_filter($own, fn($s) => $s['status'] === $st));
             $babies[] = [
@@ -81,6 +92,11 @@ class WeightCheckAggregator extends AbstractAggregator
         $this->babies = [];
 
         return [
+            'chart'       => $chart,
+            'byDc'        => $this->byDataCollector($steps),
+            'reasons'     => $this->reasonsEntered($steps),
+            'weekly'      => $this->weeklyTrend($steps),
+            'histogram'   => $this->histogram($steps),
             'summary'     => WeightChain::summarise($steps),
             'summaryMeta' => WeightChain::meta(),
             'steps'       => $steps,
@@ -89,5 +105,124 @@ class WeightCheckAggregator extends AbstractAggregator
             'notes'       => $notes + ['seconds' => round(microtime(true) - $t0, 1)],
             'period'      => ['date_from' => $this->dateFrom, 'date_to' => $this->dateTo],
         ];
+    }
+
+    /**
+     * Reasons entered (dcm_wt_verify) in the period, one row per text — spellings that differ only in case,
+     * spaces or punctuation are one row (FreeTextAggregator::key). Assessment = the Weight Check reason rules.
+     */
+    private function reasonsEntered(array $steps): array
+    {
+        $by = [];
+        foreach ($steps as $s) {
+            $r = trim((string)$s['reason']);
+            if ($r === '') continue;
+            $k = FreeTextAggregator::key($r);
+            $g = &$by[$k];
+            $g ??= ['n' => 0, 'appreciable' => 0, 'babies' => [], 'sites' => [], 'spell' => [], 'dc' => [], 'examples' => []];
+            $g['n']++;
+            if ($s['appreciable'] === 'Y') $g['appreciable']++;
+            $g['babies'][$s['record_id']] = true;
+            $g['sites'][$s['site']] = ($g['sites'][$s['site']] ?? 0) + 1;
+            $g['spell'][$r] = ($g['spell'][$r] ?? 0) + 1;
+            if ($s['data_collector'] !== '') $g['dc'][$s['data_collector']] = true;
+            if (count($g['examples']) < 5) $g['examples'][] = $s['record_id'] . ' · ' . $s['step'];
+            unset($g);
+        }
+        $out = [];
+        foreach ($by as $g) {
+            arsort($g['spell']);
+            ksort($g['sites'], SORT_NATURAL);
+            $text = (string)array_key_first($g['spell']);
+            $why  = WeightChain::reasonProblem($text);
+            $out[] = [
+                'reason'           => $text,
+                'entries'          => $g['n'],
+                'appreciable'      => $g['appreciable'],
+                'babies'           => count($g['babies']),
+                'sites'            => implode(', ', array_map(fn($k, $v) => "{$k} {$v}", array_keys($g['sites']), $g['sites'])),
+                'assessment'       => $why === null ? 'Acceptable' : 'Doubtful',
+                'why'              => $why ?? '',
+                'other_spellings'  => implode(' | ', array_slice(array_keys($g['spell']), 1, 6)),
+                'data_collectors'  => implode(', ', array_slice(array_keys($g['dc']), 0, 8)),
+                'examples'         => implode('; ', $g['examples']),
+            ];
+        }
+        usort($out, fn($a, $b) => $b['entries'] <=> $a['entries'] ?: strcmp($a['reason'], $b['reason']));
+        return $out;
+    }
+
+    /** One row per data collector (dcm_dc_name on the later day's daily form). */
+    private function byDataCollector(array $steps): array
+    {
+        $by = [];
+        foreach ($steps as $s) {
+            $dc = $s['data_collector'];
+            if ($dc === '') continue;                     // birth / admission / discharge steps
+            $k = $dc . '|' . $s['site'];
+            $by[$k] ??= ['data_collector' => $dc, 'site' => $s['site'], 'comparisons' => 0, 'appreciable' => 0,
+                         'reason_given' => 0, 'reason_doubtful' => 0, 'reason_missing_asked' => 0,
+                         'redcap_did_not_ask' => 0, 'likely_entry_error' => 0];
+            $r = &$by[$k];
+            $r['comparisons']++;
+            if ($s['appreciable'] === 'Y') $r['appreciable']++;
+            match ($s['status']) {
+                WeightChain::S_REASON    => $r['reason_given']++,
+                WeightChain::S_DOUBTFUL  => $r['reason_doubtful']++,
+                WeightChain::S_MISSING   => $r['reason_missing_asked']++,
+                WeightChain::S_NOT_ASKED => $r['redcap_did_not_ask']++,
+                default                  => null,
+            };
+            if ($s['likely_entry_error'] === 'Y') $r['likely_entry_error']++;
+            unset($r);
+        }
+        foreach ($by as &$r) {
+            $need = $r['reason_given'] + $r['reason_doubtful'] + $r['reason_missing_asked'];
+            $r['pct_missing_or_doubtful'] = $need > 0 ? round(($r['reason_doubtful'] + $r['reason_missing_asked']) / $need * 100) : null;
+        }
+        unset($r);
+        $rows = array_values($by);
+        usort($rows, fn($a, $b) => ($b['reason_missing_asked'] + $b['reason_doubtful']) <=> ($a['reason_missing_asked'] + $a['reason_doubtful'])
+                                ?: strnatcmp($a['data_collector'], $b['data_collector']));
+        return $rows;
+    }
+
+    /** Week-by-week counts; weeks run Wednesday to Tuesday, as the Weekly Meeting. */
+    private function weeklyTrend(array $steps): array
+    {
+        $w = [];
+        foreach ($steps as $s) {
+            if ($s['to_date'] === '') continue;
+            $t     = strtotime($s['to_date']);
+            $start = date('Y-m-d', strtotime('-' . ((int)date('N', $t) - 3 + 7) % 7 . ' days', $t));
+            $w[$start] ??= ['week_from' => $start, 'week_to' => date('Y-m-d', strtotime("{$start} +6 days")),
+                            'comparisons' => 0, 'appreciable' => 0, 'reason_given' => 0, 'reason_doubtful' => 0,
+                            'reason_missing' => 0, 'likely_entry_error' => 0];
+            $w[$start]['comparisons']++;
+            if ($s['appreciable'] === 'Y') $w[$start]['appreciable']++;
+            if ($s['status'] === WeightChain::S_REASON)   $w[$start]['reason_given']++;
+            if ($s['status'] === WeightChain::S_DOUBTFUL) $w[$start]['reason_doubtful']++;
+            if (in_array($s['status'], [WeightChain::S_MISSING, WeightChain::S_NOT_ASKED], true)) $w[$start]['reason_missing']++;
+            if ($s['likely_entry_error'] === 'Y') $w[$start]['likely_entry_error']++;
+        }
+        ksort($w);
+        return array_values(array_slice($w, -16, null, true));   // last 16 weeks of the period
+    }
+
+    /** Change per day (g/day) of every comparison, in 10 g bins from -150 to +150. */
+    private function histogram(array $steps): array
+    {
+        $bins = ['< -150' => 0];
+        for ($g = -150; $g < 150; $g += 10) $bins[sprintf('%d to %d', $g, $g + 10)] = 0;
+        $bins['> 150'] = 0;
+        $keys = array_keys($bins);
+        foreach ($steps as $s) {
+            $d = $s['change_g'] / max(1, $s['days_apart']);
+            if ($d < -150)      $k = '< -150';
+            elseif ($d >= 150)  $k = '> 150';
+            else                $k = $keys[1 + (int)floor(($d + 150) / 10)];
+            $bins[$k]++;
+        }
+        return $bins;
     }
 }

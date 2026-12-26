@@ -51,6 +51,8 @@ class ExporterRegistry
         'weight_check'          => \CEL\Projects\Emollient\Export\WeightCheckHtmlExporter::class,
         'weight_check_excel'    => \CEL\Projects\Emollient\Export\WeightCheckExcelExporter::class,
         'weight_check_csv'      => \CEL\Projects\Emollient\Export\WeightCheckCsvExporter::class,
+        'free_text'             => \CEL\Projects\Emollient\Export\FreeTextHtmlExporter::class,
+        'free_text_excel'       => \CEL\Projects\Emollient\Export\FreeTextExcelExporter::class,
         'monthly_site_summary'       => \CEL\Projects\Emollient\Export\MonthlySiteSummaryHtmlExporter::class,
         'monthly_site_summary_csv'   => \CEL\Projects\Emollient\Export\MonthlySiteSummaryCsvExporter::class,
         'monthly_site_summary_excel' => \CEL\Projects\Emollient\Export\MonthlySiteSummaryExcelExporter::class,

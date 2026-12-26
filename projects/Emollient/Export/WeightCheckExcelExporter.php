@@ -9,6 +9,7 @@ use CEL\Shared\Domain\Export\ExporterInterface;
  *   Flagged      comparisons that are not simply within allowance (with reason and comment)
  *   All Steps    every comparison in the period
  *   Per Baby     one row per baby with counts and the weight trail
+ *   Reasons Entered, By Data Collector, Weekly Trend
  */
 class WeightCheckExcelExporter implements ExporterInterface
 {
@@ -24,6 +25,9 @@ class WeightCheckExcelExporter implements ExporterInterface
             'Flagged'   => ['rows' => $p['flagged'] ?? [], 'colour' => 'A61C3C', 'meta' => "Weight comparisons needing a look  |  {$rule}  |  Later weight dated {$period}"],
             'All Steps' => ['rows' => $p['steps']   ?? [], 'colour' => '2E75B6', 'meta' => "Every weight comparison  |  {$rule}  |  Later weight dated {$period}"],
             'Per Baby'  => ['rows' => $p['babies']  ?? [], 'colour' => '375623', 'meta' => "One row per enrolled baby with comparisons in {$period}"],
+            'Reasons Entered'   => ['rows' => $p['reasons'] ?? [], 'colour' => 'B45F06', 'meta' => "Reasons entered in dcm_wt_verify, one row per text (case, spaces and punctuation ignored)  |  Assessment = Weight Check reason rules  |  {$period}"],
+            'By Data Collector' => ['rows' => $p['byDc'] ?? [], 'colour' => '7B1FA2', 'meta' => "Per data collector (dcm_dc_name on the later day's form)  |  % = missing (asked) + doubtful of appreciable changes where a reason was expected  |  {$period}"],
+            'Weekly Trend'      => ['rows' => $p['weekly'] ?? [], 'colour' => '1F6F7F', 'meta' => 'Week by week (Wednesday to Tuesday), last 16 weeks, all comparisons in the report'],
         ]);
         if ($outputPath) { file_put_contents($outputPath, $xlsx); return; }
         echo $xlsx;
