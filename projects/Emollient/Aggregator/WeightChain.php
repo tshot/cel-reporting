@@ -45,12 +45,28 @@ final class WeightChain
     public const ENTRY_ERROR_PCT = 10;
 
     /** Words that only confirm the weight; a reason made of these alone is not a reason (Dec 2026). */
+    /** Words that only confirm the weight ("weight is correct", "value verified by nurse"). */
     private const CONFIRM_WORDS = [
-        'baby', 'babys', 'weight', 'weights', 'wt', 'wgt', 'is', 'was', 'are', 'the', 'has', 'been', 'and', 'it', 'again', 're',
-        'correct', 'correctly', 'right', 'ok', 'okay', 'fine', 'proper', 'properly', 'accurate', 'actual',
-        'verified', 'verify', 'checked', 'check', 'rechecked', 'recheck', 'confirmed', 'confirm', 'cross', 'crosschecked',
-        'measured', 'remeasured', 'taken', 'retaken', 'repeated', 'same', 'true', 'yes',
+        'correct', 'correctly', 'corrected', 'right', 'ok', 'okay', 'fine', 'proper', 'properly', 'accurate', 'accurately', 'actual', 'exact',
+        'verified', 'verify', 'verification', 'checked', 'check', 'rechecked', 'recheck', 'confirmed', 'confirm', 'crosschecked', 'crosscheck',
+        'measured', 'remeasured', 'reweighed', 'weighed', 'reweight', 'taken', 'retaken', 'repeated', 'repeat', 'same', 'true', 'yes', 'valid', 'genuine',
+        // Hindi / Hinglish
+        'सही', 'ठीक', 'जांच', 'जाँच', 'चेक', 'वेरीफाई', 'सत्यापित', 'दोबारा', 'नापा', 'मापा', 'sahi', 'theek', 'thik',
     ];
+    /** Filler around a confirmation: says how / by whom it was checked, not why the weight changed. */
+    private const FILLER_WORDS = [
+        'baby', 'babys', 'babies', 'newborn', 'weight', 'weights', 'wt', 'wgt', 'value', 'values', 'data', 'reading', 'readings', 'entry', 'entered',
+        'recorded', 'record', 'noted', 'is', 'was', 'are', 'were', 'the', 'a', 'an', 'has', 'have', 'had', 'been', 'be', 'and', 'it', 'its', 'this', 'that',
+        'again', 're', 'cross', 'double', 'twice', 'two', 'three', 'times', 'time', 'both', 'also', 'already', 'once', 'more', 'all', 'by', 'with', 'on',
+        'as', 'per', 'from', 'in', 'at', 'to', 'of', 'for', 'and', 'i', 'we', 'me', 'my', 'our', 'done', 'did', 'do', 'physically', 'manually', 'personally',
+        'myself', 'self', 'staff', 'nurse', 'sister', 'doctor', 'dr', 'team', 'register', 'nicu', 'sncu', 'machine', 'scale', 'weighing', 'another',
+        'other', 'different', 'new', 'calibrated', 'digital', 'today', 'yesterday', 'now', 'found', 'is', 'kg', 'gm', 'gms', 'gram', 'grams', 'g',
+        'वजन', 'वज़न', 'है', 'था', 'थी', 'किया', 'गया', 'गई', 'ली', 'लिया', 'कर', 'करके', 'का', 'की', 'के', 'को', 'से', 'पर', 'बच्चे', 'बच्चा', 'नवजात',
+        'मशीन', 'स्टाफ', 'नर्स', 'रजिस्टर', 'में', 'और', 'भी',
+        'hai', 'tha', 'thi', 'hua', 'kiya', 'gaya', 'gayi', 'liya', 'kar', 'ka', 'ki', 'ke', 'ko', 'se', 'par', 'mein', 'aur', 'bhi',
+        'vajan', 'wajan', 'vazan', 'wazan', 'bacche', 'baccha', 'bachche', 'dobara',
+    ];
+
 
     public const S_WITHIN        = 'Within allowance';
     public const S_WITHIN_REASON = 'Within allowance, reason entered';
@@ -269,10 +285,31 @@ final class WeightChain
             return 'Placeholder text, not a reason';
         }
         if (mb_strlen($t) < 4) return 'Too short to be a reason';
-        // Only says the weight is right ("weight correct", "weight verified", "rechecked") — not a reason
-        $rest = preg_replace('/\b(' . implode('|', self::CONFIRM_WORDS) . ')\b/u', ' ', $l);
-        if (trim(preg_replace('/[^a-z0-9]+/', ' ', $rest)) === '') return 'Only says the weight is correct, not why it changed';
+        // Only confirms the weight ("value is correct", "weight verified by sister", "wieght varified twice") — not a reason.
+        // Doubtful when the text has a confirmation word (spelling slips allowed) and nothing else but filler and numbers.
+        $tokens  = preg_split('/[^\p{L}\p{M}]+/u', mb_strtolower($t), -1, PREG_SPLIT_NO_EMPTY);
+        $confirm = false; $other = false;
+        foreach ($tokens as $w) {
+            if (self::isWord($w, self::CONFIRM_WORDS)) { $confirm = true; continue; }
+            if (self::isWord($w, self::FILLER_WORDS)) continue;
+            $other = true;
+            break;
+        }
+        if ($confirm && !$other) return 'Only says the weight is correct / verified, not why it changed';
         return null;
+    }
+
+    /** $w is one of $list, allowing a spelling slip in Latin words of 5+ letters: 1 letter (5 letters), 2 (6+) — "corect", "varified", "wieght". */
+    private static function isWord(string $w, array $list): bool
+    {
+        if (in_array($w, $list, true)) return true;
+        $n = strlen($w);
+        if ($n < 5 || preg_match('/[^a-z]/', $w)) return false;
+        $max = $n >= 6 ? 2 : 1;
+        foreach ($list as $x) {
+            if (abs(strlen($x) - $n) <= $max && strlen($x) >= 5 && !preg_match('/[^a-z]/', $x) && levenshtein($w, $x) <= $max) return true;
+        }
+        return false;
     }
 
     // =========================================================================
