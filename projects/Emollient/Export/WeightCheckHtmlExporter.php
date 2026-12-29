@@ -134,6 +134,7 @@ class WeightCheckHtmlExporter implements ExporterInterface
                 . '<td class="wc-sub">' . $e($r['data_collectors']) . '</td><td class="wc-sub">' . $e($r['examples']) . '</td></tr>';
         }
         $nReasons  = count($p['reasons'] ?? []);
+        $nReview   = count($p['review'] ?? []);
         $nReasonEn = array_sum(array_column($p['reasons'] ?? [], 'entries'));
         $fileStem  = 'Emollient_WeightCheck_' . ($from ?: 'start') . '_' . ($to ?: date('Y-m-d'));
 
@@ -151,6 +152,9 @@ class WeightCheckHtmlExporter implements ExporterInterface
             'hist'    => $p['histogram'] ?? (object)[],
             'chart'   => $p['chart'] ?: (object)[],
             'fix'     => $p['corrections'] ?? [],
+            'review'  => $p['review'] ?? [],
+            'reasons' => $p['reasons'] ?? [],
+            'reasonsBySite' => $p['reasonsBySite'] ?: (object)[],
             'dc'      => array_slice(array_values(array_filter($p['byDc'] ?? [], fn($d) => $d['reason_missing_asked'] + $d['reason_doubtful'] > 0)), 0, 20),
             'early'   => WeightChain::ALLOW_EARLY, 'late' => WeightChain::ALLOW_LATE,
         ], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
@@ -242,7 +246,7 @@ class WeightCheckHtmlExporter implements ExporterInterface
       <label>Record <input id="wcSearch" oninput="wcFilter()" placeholder="record ID"></label>
       <span id="wcCount"></span>
       <button class="wm-btn" onclick="wcFixExport('{$fileStem}_to_correct')" title="One row per baby per day, site → baby → day: weights, reason entered, error(s), what to do. One sheet per site; follows the Site and Record filters">&#8659; Excel: to correct, by site</button>
-      <button class="wm-btn wm-btn-secondary" onclick="wcExport('wcFlagTbl','{$fileStem}_comparisons')" title="Only the rows shown with the current filters">&#8659; Excel (rows shown)</button>
+      <button class="wm-btn wm-btn-secondary" onclick="wcExportFlagged('{$fileStem}_comparisons')" title="Rows shown with the current filters: Summary, All sites and one sheet per site">&#8659; Excel (rows shown)</button>
     </div>
     <div class="wm-table-wrap">
       <table class="wc-table" id="wcFlagTbl"><thead><tr>
@@ -261,13 +265,28 @@ class WeightCheckHtmlExporter implements ExporterInterface
       <label>Assessment <select id="wrAssess" onchange="wrFilter()"><option value="">All</option><option>Acceptable</option><option>Doubtful</option></select></label>
       <label>Search <input id="wrSearch" oninput="wrFilter()" placeholder="text, site, record, data collector"></label>
       <span id="wrCount"></span>
-      <button class="wm-btn wm-btn-secondary" onclick="wcExport('wrTbl','{$fileStem}_reasons')" title="Only the rows shown with the current filters">&#8659; Excel (rows shown)</button>
+      <button class="wm-btn wm-btn-secondary" onclick="wrExport('{$fileStem}_reasons')" title="Rows shown with the current filters: Summary, All sites and one sheet per site">&#8659; Excel (rows shown)</button>
     </div>
     <div class="wm-table-wrap" style="max-height:560px;overflow:auto">
       <table class="wc-table" id="wrTbl"><thead><tr>
         <th>Reason entered (most common spelling)</th><th>Entries</th><th>Appreciable</th><th>Babies</th><th>Sites</th><th>Assessment</th><th>Data collectors</th><th>Examples (record · comparison)</th>
       </tr></thead><tbody id="wrBody">{$reasonRows}</tbody></table>
     </div>
+  </div>
+
+  <div class="wm-section-wrap">
+    <div class="wm-section-title"><span class="wm-section-name">Reason review ({$nReview})</span>
+      <span class="wm-section-meta">Every reason entered with its weights, one row per baby per day &mdash; does the reason fit the change? Click a column to sort</span></div>
+    <div class="wc-filters">
+      <label>Site <select id="rvSite" onchange="rvRender()"><option value="">All sites</option>{$siteOpts}</select></label>
+      <label>Auto check <select id="rvAuto" onchange="rvRender()"><option value="">All</option><option>Acceptable</option><option>Doubtful</option></select></label>
+      <label>Gain / loss <select id="rvDir" onchange="rvRender()"><option value="">All</option><option>Gain</option><option>Loss</option></select></label>
+      <label><input type="checkbox" id="rvApp" onchange="rvRender()" checked> appreciable only</label>
+      <label>Search <input id="rvSearch" oninput="rvRender()" placeholder="record, reason, data collector"></label>
+      <span id="rvCount"></span>
+      <button class="wm-btn" onclick="rvExport('{$fileStem}_reason_review')" title="Rows shown, in the order shown: Summary, All sites and one sheet per site, with columns for the researcher's verdict and comment">&#8659; Excel for review</button>
+    </div>
+    <div class="wm-table-wrap" style="max-height:640px;overflow:auto"><table class="wc-table" id="rvTbl"></table></div>
   </div>
 </div>
 <div id="wcModal" onclick="if(event.target===this)wcClose()"><div class="box">
@@ -361,48 +380,128 @@ function wrFilter(){
     var ok=(!a||r.dataset.assess===a)&&(!q||r.dataset.q.indexOf(q)!==-1); r.style.display=ok?'':'none'; if(ok)n++; });
   document.getElementById('wrCount').textContent=n+' shown';
 }
-// Excel of the rows currently shown (filters and sort as on screen); CSV if the Excel library did not load
-function wcExport(id, name){
-  var t=document.getElementById(id), rows=[];
-  t.querySelectorAll('tr').forEach(function(r){
-    if(r.style.display==='none') return;
-    rows.push(Array.from(r.cells).map(function(c){
-      var v=c.innerText.replace(/\\s*\\n\\s*/g,' — ').trim();
-      return (c.classList.contains('num') && v!=='' && !isNaN(v)) ? Number(v) : v; }));
-  });
-  if(window.XLSX){
-    var ws=XLSX.utils.aoa_to_sheet(rows), wb=XLSX.utils.book_new();
-    ws['!cols']=rows[0].map(function(_,i){ var m=8; rows.forEach(function(r){ m=Math.max(m,Math.min(60,String(r[i]==null?'':r[i]).length)); }); return {wch:m+2}; });
-    ws['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:rows.length-1,c:rows[0].length-1}})};
-    XLSX.utils.book_append_sheet(wb, ws, 'Rows shown'); XLSX.writeFile(wb, name+'.xlsx');
-  } else {
-    var csv='\\ufeff'+rows.map(function(r){return r.map(function(v){v=String(v);return /[",\\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;}).join(',');}).join('\\r\\n');
-    var a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'})); a.download=name+'.csv'; a.click();
-  }
+// ── Excel workbooks: Summary + All sites + one sheet per site (SheetJS; CSV of "All sites" if it did not load) ──
+function wcSheetName(n){ return String(n||'no site').split('').filter(function(c){ return ':/?*[]'.indexOf(c)<0 && c.charCodeAt(0)!==92; }).join('').slice(0,31) || 'sheet'; }
+function wcAoa(cols, rows){ return [cols.map(function(c){return c[1];})].concat(rows.map(function(r){ return cols.map(function(c){ var v=r[c[0]]; return v==null?'':v; }); })); }
+function wcAddSheet(wb, name, aoa, widths){
+  var ws=XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols']=widths || aoa[0].map(function(_,i){ var m=8; aoa.forEach(function(r){ m=Math.max(m,Math.min(60,String(r[i]==null?'':r[i]).length)); }); return {wch:m+2}; });
+  if(aoa.length>1) ws['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:aoa.length-1,c:aoa[0].length-1}})};
+  var nm=wcSheetName(name), k=2; while(wb.SheetNames.indexOf(nm)>=0) nm=wcSheetName(name).slice(0,28)+' '+(k++);
+  XLSX.utils.book_append_sheet(wb, ws, nm);
 }
-// Corrections workbook: "All sites" + one sheet per site, rows site → baby → day (follows the Site and Record filters)
+// spec: {name, cols:[[key,label]], rows:[...], site:'site', summary:[[label, fn(rows)]], perSite: fn(site) → rows, allRows: rows for 'All sites', widths}
+function wcBook(spec){
+  var rows=spec.rows; if(!rows.length){ alert('Nothing to export for this selection.'); return; }
+  var sites=Array.from(new Set(rows.map(function(r){return r[spec.site]||'';}))).sort(function(a,b){return a.localeCompare(b,undefined,{numeric:true});});
+  if(!window.XLSX){
+    var nl=String.fromCharCode(10), aoa=wcAoa(spec.cols, rows);
+    var csv=String.fromCharCode(65279)+aoa.map(function(r){return r.map(function(v){v=String(v);return (v.indexOf('"')>=0||v.indexOf(',')>=0||v.indexOf(nl)>=0)?'"'+v.split('"').join('""')+'"':v;}).join(',');}).join(String.fromCharCode(13,10));
+    var a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'})); a.download=spec.name+'.csv'; a.click(); return;
+  }
+  var wb=XLSX.utils.book_new();
+  var sum=[['Site'].concat(spec.summary.map(function(s){return s[0];}))];
+  sites.forEach(function(st){ var sub=rows.filter(function(r){return (r[spec.site]||'')===st;}); sum.push([st||'(no site)'].concat(spec.summary.map(function(s){return s[1](sub, st);}))); });
+  sum.push(['Total'].concat(spec.summary.map(function(s){return s[1](rows, null);})));
+  wcAddSheet(wb, 'Summary', sum);
+  wcAddSheet(wb, 'All sites', wcAoa(spec.cols, spec.allRows || rows), spec.widths);
+  sites.forEach(function(st){
+    var sub=spec.perSite ? spec.perSite(st) : rows.filter(function(r){return (r[spec.site]||'')===st;});
+    wcAddSheet(wb, st||'no site', wcAoa(spec.cols, sub), spec.widths);
+  });
+  XLSX.writeFile(wb, spec.name+'.xlsx');
+}
+function wcCount(fn){ return function(l){ return l.filter(fn).length; }; }
+function wcSum(k){ return function(l){ return l.reduce(function(a,r){return a+(Number(r[k])||0);},0); }; }
+function wcVisible(tbodyId){ return Array.from(document.querySelectorAll('#'+tbodyId+' tr')).filter(function(r){return r.style.display!=='none';}); }
+
+// 1) Comparisons needing a look — rows shown
+function wcExportFlagged(name){
+  var heads=Array.from(document.querySelectorAll('#wcFlagTbl thead th')).map(function(th,i){return ['c'+i, th.textContent.trim()];});
+  var nl=String.fromCharCode(10);
+  var rows=wcVisible('wcBody').map(function(tr){ var o={site:tr.dataset.site, status:tr.dataset.status};
+    Array.from(tr.cells).forEach(function(c,i){ var v=c.innerText.split(nl).join(' — ').trim(); o['c'+i]=(c.classList.contains('num')&&v!==''&&!isNaN(v))?Number(v):v; }); return o; });
+  wcBook({name:name, cols:heads, rows:rows, site:'site', summary:[
+    ['Comparisons', function(l){return l.length;}],
+    ['Reason missing (asked)', wcCount(function(r){return r.status==='Appreciable, reason missing';})],
+    ['Reason doubtful', wcCount(function(r){return r.status==='Appreciable, reason doubtful';})],
+    ['REDCap did not ask', wcCount(function(r){return r.status==='Appreciable, REDCap did not ask';})],
+    ['Reason given', wcCount(function(r){return r.status==='Appreciable, reason given';})],
+    ['Other', wcCount(function(r){return ['Appreciable, reason missing','Appreciable, reason doubtful','Appreciable, REDCap did not ask','Appreciable, reason given'].indexOf(r.status)<0;})]]});
+}
+// 2) To correct — one row per baby per day (follows Site and Record filters)
 var WC_FIX_COLS=[['site','Site'],['record_id','Record'],['arm','Arm'],['day','Day'],['form_date','Form date'],['previous','Previous weight'],
   ['weight_g','Weight (g)'],['change','Change'],['reason_entered','Reason entered'],['issues','Issues'],['errors','Error(s)'],['to_do','What to do'],
   ['fields_to_check','Field(s) to check'],['data_collector','Data collector']];
 function wcFixExport(name){
   var s=document.getElementById('wcSite').value, q=document.getElementById('wcSearch').value.toLowerCase();
   var rows=(WC.fix||[]).filter(function(r){ return (!s||r.site===s)&&(!q||String(r.record_id).toLowerCase().indexOf(q)!==-1); });
-  if(!rows.length){ alert('Nothing to correct for this selection.'); return; }
-  var aoa=function(list){ return [WC_FIX_COLS.map(function(c){return c[1];})].concat(list.map(function(r){ return WC_FIX_COLS.map(function(c){ return r[c[0]]==null?'':r[c[0]]; }); })); };
-  var widths=[8,10,12,10,11,18,10,30,30,7,50,60,34,16].map(function(w){return {wch:w};});
-  if(window.XLSX){
-    var wb=XLSX.utils.book_new(), add=function(nm,list){ var ws=XLSX.utils.aoa_to_sheet(aoa(list)); ws['!cols']=widths;
-      ws['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:list.length,c:WC_FIX_COLS.length-1}})};
-      XLSX.utils.book_append_sheet(wb, ws, nm.replace(/[\\\/?*\[\]:]/g,'').slice(0,31)); };
-    add('All sites', rows);
-    Array.from(new Set(rows.map(function(r){return r.site;}))).forEach(function(site){ add(site||'no site', rows.filter(function(r){return r.site===site;})); });
-    XLSX.writeFile(wb, name+(s?'_'+s:'')+'.xlsx');
-  } else {
-    var csv='\\ufeff'+aoa(rows).map(function(r){return r.map(function(v){v=String(v);return /[",\\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;}).join(',');}).join('\\r\\n');
-    var a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'})); a.download=name+'.csv'; a.click();
-  }
+  var has=function(t){ return wcCount(function(r){ return String(r.errors).indexOf(t)>=0; }); };
+  wcBook({name:name+(s?'_'+s:''), cols:WC_FIX_COLS, rows:rows, site:'site', widths:[8,10,12,10,11,18,10,30,30,7,50,60,34,16].map(function(w){return {wch:w};}),
+    summary:[['Babies', function(l){return new Set(l.map(function(r){return r.record_id;})).size;}], ['Days to correct', function(l){return l.length;}],
+             ['No reason entered', has('no reason entered')], ['Reason doubtful', has('Reason doubtful')], ['Likely entry error', has('Likely entry error')]]});
 }
-wcFilter(); wrFilter();
+// 3) Reasons entered — grouped texts; per-site sheets regrouped for that site (follows Assessment and Search)
+var WR_COLS=[['reason','Reason entered (most common spelling)'],['entries','Entries'],['appreciable','Appreciable'],['babies','Babies'],['sites','Sites'],
+  ['assessment','Assessment'],['why','Why doubtful'],['other_spellings','Other spellings'],['data_collectors','Data collectors'],['examples','Examples']];
+function wrExport(name){
+  var a=document.getElementById('wrAssess').value, q=document.getElementById('wrSearch').value.toLowerCase();
+  var keep=function(r){ return (!a||r.assessment===a)&&(!q||(r.reason+' '+r.other_spellings+' '+r.sites+' '+r.examples+' '+r.data_collectors).toLowerCase().indexOf(q)!==-1); };
+  var bySite=WC.reasonsBySite||{}, flat=[];
+  Object.keys(bySite).forEach(function(st){ bySite[st].filter(keep).forEach(function(r){ flat.push(Object.assign({site:st}, r)); }); });
+  if(!flat.length){ alert('Nothing to export for this selection.'); return; }
+  var all=(WC.reasons||[]).filter(keep);
+  // "All sites" sheet = grouped across sites; Summary and site sheets from the per-site grouping
+  var spec={name:name, cols:WR_COLS, rows:flat, allRows:all, site:'site', perSite:function(st){ return flat.filter(function(r){return r.site===st;}); },
+    summary:[['Texts', function(l){return l.length;}], ['Entries', wcSum('entries')],
+             ['Acceptable entries', function(l){return l.filter(function(r){return r.assessment==='Acceptable';}).reduce(function(x,r){return x+r.entries;},0);}],
+             ['Doubtful entries', function(l){return l.filter(function(r){return r.assessment==='Doubtful';}).reduce(function(x,r){return x+r.entries;},0);}]]};
+  if(!window.XLSX) spec.rows=all;
+  wcBook(spec);
+}
+// 4) Reason review — every reason with its weights (follows the review filters and sort)
+var RV_COLS=[['site','Site'],['record_id','Record'],['arm','Arm'],['day','Day'],['day_no','Day no.'],['form_date','Form date'],['previous','Previous'],
+  ['previous_wt_g','Previous weight (g)'],['weight_g','Weight (g)'],['change_g','Change (g)'],['days_apart','Days apart'],['change_per_day_g','Change per day (g)'],
+  ['allowed_g','Allowed (g)'],['direction','Gain / loss'],['appreciable','Appreciable'],['reason_entered','Reason entered'],['auto_check','Auto check'],
+  ['auto_comment','Auto comment'],['likely_entry_error','Likely entry error'],['data_collector','Data collector'],
+  ['researcher_verdict','Researcher verdict (Acceptable / Not acceptable / Query)'],['researcher_comment','Researcher comment']];
+function rvExport(name){
+  wcBook({name:name, cols:RV_COLS, rows:rvCurrent(), site:'site',
+    widths:[8,10,12,9,7,11,10,10,10,9,7,9,9,9,9,50,11,34,9,16,24,40].map(function(w){return {wch:w};}),
+    summary:[['Reasons', function(l){return l.length;}], ['Babies', function(l){return new Set(l.map(function(r){return r.record_id;})).size;}],
+             ['Auto: Acceptable', wcCount(function(r){return r.auto_check==='Acceptable';})], ['Auto: Doubtful', wcCount(function(r){return r.auto_check==='Doubtful';})],
+             ['Gain', wcCount(function(r){return r.direction==='Gain';})], ['Loss', wcCount(function(r){return r.direction==='Loss';})],
+             ['Appreciable', wcCount(function(r){return r.appreciable==='Y';})]]});
+}
+// Reason review table
+var rvSort={k:null,dir:1};
+function rvCurrent(){
+  var s=document.getElementById('rvSite').value, a=document.getElementById('rvAuto').value, d=document.getElementById('rvDir').value,
+      ap=document.getElementById('rvApp').checked, q=document.getElementById('rvSearch').value.toLowerCase();
+  var l=(WC.review||[]).filter(function(r){ return (!s||r.site===s)&&(!a||r.auto_check===a)&&(!d||r.direction===d)&&(!ap||r.appreciable==='Y')
+      &&(!q||(r.record_id+' '+r.reason_entered+' '+r.data_collector).toLowerCase().indexOf(q)!==-1); });
+  if(rvSort.k){ var k=rvSort.k, dir=rvSort.dir; l=l.slice().sort(function(x,y){ var a=x[k], b=y[k];
+      var r=(typeof a==='number'&&typeof b==='number')?a-b:String(a).localeCompare(String(b),undefined,{numeric:true}); return r*dir; }); }
+  return l;
+}
+function rvBy(k){ rvSort.dir=(rvSort.k===k)?-rvSort.dir:1; rvSort.k=k; rvRender(); }
+function rvRender(){
+  var l=rvCurrent(), h='', shown=0;
+  var th=function(k,t){ return '<th onclick="rvBy(\''+k+'\')" style="cursor:pointer">'+t+(rvSort.k===k?(rvSort.dir>0?' &#9650;':' &#9660;'):'')+'</th>'; };
+  h='<tr>'+th('site','Site')+th('record_id','Record')+th('day_no','Day')+th('form_date','Date')+th('previous_wt_g','Previous (g)')+th('weight_g','Weight (g)')
+   +th('change_g','Change (g)')+th('change_per_day_g','Per day (g)')+th('allowed_g','Allowed (g)')+th('direction','Gain / loss')+th('reason_entered','Reason entered')
+   +th('auto_check','Auto check')+th('data_collector','Data collector')+'</tr>';
+  l.forEach(function(r){ if(shown>=3000) return; shown++;
+    h+='<tr><td>'+wcEsc(r.site)+'</td><td><a href="#" class="wc-rec" data-id="'+wcEsc(r.record_id)+'" onclick="wcBaby(this.dataset.id);return false">'+wcEsc(r.record_id)+'</a></td>'
+      +'<td>'+wcEsc(r.day)+'</td><td class="num">'+wcEsc(r.form_date)+'</td><td class="num">'+r.previous_wt_g+'</td><td class="num">'+r.weight_g+'</td>'
+      +'<td class="num"><b>'+(r.change_g>0?'+':'')+r.change_g+'</b>'+(r.days_apart>1?' <span class="wc-sub">('+r.days_apart+' d)</span>':'')+'</td><td class="num">'+(r.change_per_day_g>0?'+':'')+r.change_per_day_g+'</td>'
+      +'<td class="num">'+r.allowed_g+'</td><td>'+r.direction+(r.appreciable==='Y'?'':' <span class="wc-sub">(within)</span>')+'</td><td>'+wcEsc(r.reason_entered)+'</td>'
+      +'<td><span class="wc-badge '+(r.auto_check==='Acceptable'?'wc-green':'wc-amber')+'">'+r.auto_check+'</span>'+(r.auto_comment?'<div class="wc-sub">'+wcEsc(r.auto_comment)+'</div>':'')+'</td>'
+      +'<td class="wc-sub">'+wcEsc(r.data_collector)+'</td></tr>'; });
+  document.getElementById('rvTbl').innerHTML=h;
+  document.getElementById('rvCount').textContent=l.length+' shown'+(l.length>shown?' (first '+shown+' on screen; the Excel has all)':'');
+}
+wcFilter(); wrFilter(); rvRender();
 </script>
 </body>
 </html>

@@ -95,6 +95,8 @@ class WeightCheckAggregator extends AbstractAggregator
             'chart'       => $chart,
             'byDc'        => $this->byDataCollector($steps),
             'reasons'     => $this->reasonsEntered($steps),
+            'reasonsBySite' => $this->reasonsBySite($steps),
+            'review'      => self::reviewRows($steps),
             'corrections' => self::corrections($steps),
             'weekly'      => $this->weeklyTrend($steps),
             'histogram'   => $this->histogram($steps),
@@ -181,6 +183,56 @@ class WeightCheckAggregator extends AbstractAggregator
                      'issues', 'errors', 'to_do', 'fields_to_check', 'data_collector'];
             return array_merge(array_flip($cols), $r);
         }, $out);
+    }
+
+    /**
+     * Reason review: every comparison with a reason entered, one row per baby per day, for the researcher to judge
+     * whether the reason fits the weight change. Sortable by site, day, weight, change. Verdict / comment left blank.
+     */
+    public static function reviewRows(array $steps): array
+    {
+        $out = [];
+        foreach ($steps as $s) {
+            $r = trim((string)$s['reason']);
+            if ($r === '') continue;
+            [$fromPt, $toPt] = array_pad(explode(' → ', $s['step']), 2, '');
+            $why = WeightChain::reasonProblem($r);
+            $out[] = [
+                'site'            => $s['site'],
+                'record_id'       => $s['record_id'],
+                'arm'             => $s['arm'],
+                'day'             => $toPt,
+                'day_no'          => $s['to_day'],
+                'form_date'       => $s['to_date'],
+                'previous'        => $fromPt,
+                'previous_wt_g'   => round($s['from_wt_g']),
+                'weight_g'        => round($s['to_wt_g']),
+                'change_g'        => round($s['change_g']),
+                'days_apart'      => $s['days_apart'],
+                'change_per_day_g'=> round($s['change_g'] / max(1, $s['days_apart'])),
+                'allowed_g'       => $s['allowed_g'],
+                'direction'       => $s['change_g'] > 0 ? 'Gain' : ($s['change_g'] < 0 ? 'Loss' : 'No change'),
+                'appreciable'     => $s['appreciable'],
+                'reason_entered'  => $r,
+                'auto_check'      => $why === null ? 'Acceptable' : 'Doubtful',
+                'auto_comment'    => $why ?? '',
+                'likely_entry_error' => $s['likely_entry_error'],
+                'data_collector'  => $s['data_collector'],
+                'researcher_verdict' => '',   // Acceptable / Not acceptable / Query
+                'researcher_comment' => '',
+            ];
+        }
+        usort($out, fn($a, $b) => strnatcmp($a['site'], $b['site']) ?: strnatcmp($a['record_id'], $b['record_id']) ?: $a['day_no'] <=> $b['day_no']);
+        return $out;
+    }
+
+    /** reasonsEntered() per site: site => rows. */
+    private function reasonsBySite(array $steps): array
+    {
+        $by = [];
+        foreach ($steps as $s) if (trim((string)$s['reason']) !== '') $by[$s['site']][] = $s;
+        ksort($by, SORT_NATURAL);
+        return array_map(fn($l) => $this->reasonsEntered($l), $by);
     }
 
     /**
