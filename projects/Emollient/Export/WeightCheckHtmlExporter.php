@@ -241,7 +241,7 @@ class WeightCheckHtmlExporter implements ExporterInterface
       <label>Status <select id="wcStatus" onchange="wcFilter()"><option value="">All</option>{$statusOpts}</select></label>
       <label>Record <input id="wcSearch" oninput="wcFilter()" placeholder="record ID"></label>
       <span id="wcCount"></span>
-      <button class="wm-btn" onclick="wcFixExport('{$fileStem}_to_correct')" title="Site → baby → day: field, value entered, error, what to do. One sheet per site; follows the Site and Record filters">&#8659; Excel: to correct, by site</button>
+      <button class="wm-btn" onclick="wcFixExport('{$fileStem}_to_correct')" title="One row per baby per day, site → baby → day: weights, reason entered, error(s), what to do. One sheet per site; follows the Site and Record filters">&#8659; Excel: to correct, by site</button>
       <button class="wm-btn wm-btn-secondary" onclick="wcExport('wcFlagTbl','{$fileStem}_comparisons')" title="Only the rows shown with the current filters">&#8659; Excel (rows shown)</button>
     </div>
     <div class="wm-table-wrap">
@@ -381,15 +381,15 @@ function wcExport(id, name){
   }
 }
 // Corrections workbook: "All sites" + one sheet per site, rows site → baby → day (follows the Site and Record filters)
-var WC_FIX_COLS=[['site','Site'],['record_id','Record'],['arm','Arm'],['day','Day'],['form_date','Form date'],['field','Field to check'],
-  ['value_entered','Value entered'],['error','Error'],['to_do','What to do'],['comparison','Comparison'],['previous_wt_g','Previous weight (g)'],
-  ['weight_g','Weight (g)'],['change','Change'],['data_collector','Data collector']];
+var WC_FIX_COLS=[['site','Site'],['record_id','Record'],['arm','Arm'],['day','Day'],['form_date','Form date'],['previous','Previous weight'],
+  ['weight_g','Weight (g)'],['change','Change'],['reason_entered','Reason entered'],['issues','Issues'],['errors','Error(s)'],['to_do','What to do'],
+  ['fields_to_check','Field(s) to check'],['data_collector','Data collector']];
 function wcFixExport(name){
   var s=document.getElementById('wcSite').value, q=document.getElementById('wcSearch').value.toLowerCase();
   var rows=(WC.fix||[]).filter(function(r){ return (!s||r.site===s)&&(!q||String(r.record_id).toLowerCase().indexOf(q)!==-1); });
   if(!rows.length){ alert('Nothing to correct for this selection.'); return; }
   var aoa=function(list){ return [WC_FIX_COLS.map(function(c){return c[1];})].concat(list.map(function(r){ return WC_FIX_COLS.map(function(c){ return r[c[0]]==null?'':r[c[0]]; }); })); };
-  var widths=[8,10,12,10,11,34,30,40,48,22,10,10,26,16].map(function(w){return {wch:w};});
+  var widths=[8,10,12,10,11,18,10,30,30,7,50,60,34,16].map(function(w){return {wch:w};});
   if(window.XLSX){
     var wb=XLSX.utils.book_new(), add=function(nm,list){ var ws=XLSX.utils.aoa_to_sheet(aoa(list)); ws['!cols']=widths;
       ws['!autofilter']={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:list.length,c:WC_FIX_COLS.length-1}})};

@@ -6,7 +6,7 @@ use CEL\Shared\Domain\Export\ExporterInterface;
 
 /**
  * WeightCheckExcelExporter — Weight Check report as Excel.
- *   To Correct (all) + one sheet per site: field, value entered, error, what to do
+ *   To Correct (all) + one sheet per site: one row per baby per day, reason entered, error(s), what to do
  *   Flagged      comparisons that are not simply within allowance (with reason and comment)
  *   All Steps    every comparison in the period
  *   Per Baby     one row per baby with counts and the weight trail
@@ -25,11 +25,11 @@ class WeightCheckExcelExporter implements ExporterInterface
         // "To Correct": all sites, then one sheet per site (site → baby → day); see WeightCheckAggregator::corrections()
         $fix   = $p['corrections'] ?? [];
         $defs  = ['To Correct (all)' => ['rows' => $fix, 'colour' => 'C00000',
-                  'meta' => "What to correct, site → baby → day: field, value entered, error, what to do  |  reason missing (REDCap asked), reason doubtful, likely entry error  |  {$period}"]];
+                  'meta' => "What to correct, one row per baby per day (site → baby → day): weights, reason entered, error(s), what to do  |  reason missing (REDCap asked), reason doubtful, likely entry error  |  {$period}"]];
         foreach (array_values(array_unique(array_column($fix, 'site'))) as $site) {
             $name = mb_substr('Correct ' . preg_replace('#[\\\\/?*\[\]:]#', '', $site === '' ? 'no site' : $site), 0, 31);
             $defs[$name] = ['rows' => array_values(array_filter($fix, fn($r) => $r['site'] === $site)), 'colour' => 'C00000',
-                            'meta' => "Site {$site}: what to correct, baby → day  |  {$period}"];
+                            'meta' => "Site {$site}: what to correct, one row per baby per day  |  {$period}"];
         }
         $xlsx = XlsxSheets::build($defs + [
             'Flagged'   => ['rows' => $p['flagged'] ?? [], 'colour' => 'A61C3C', 'meta' => "Weight comparisons needing a look  |  {$rule}  |  Later weight dated {$period}"],
