@@ -63,6 +63,9 @@ final class WeightChain
         'other', 'different', 'new', 'calibrated', 'digital', 'today', 'yesterday', 'now', 'found', 'is', 'kg', 'gm', 'gms', 'gram', 'grams', 'g',
         'वजन', 'वज़न', 'है', 'था', 'थी', 'किया', 'गया', 'गई', 'ली', 'लिया', 'कर', 'करके', 'का', 'की', 'के', 'को', 'से', 'पर', 'बच्चे', 'बच्चा', 'नवजात',
         'मशीन', 'स्टाफ', 'नर्स', 'रजिस्टर', 'में', 'और', 'भी',
+        // only describe the change ("weight gain", "loss of 50 g"), not its cause
+        'gain', 'gained', 'gaining', 'loss', 'lost', 'losing', 'increase', 'increased', 'decrease', 'decreased', 'reduce', 'reduced', 'reduction',
+        'change', 'changed', 'difference', 'diff', 'more', 'less', 'up', 'down', 'high', 'higher', 'low', 'lower', 'due', 'than', 'previous', 'yesterdays',
         'hai', 'tha', 'thi', 'hua', 'kiya', 'gaya', 'gayi', 'liya', 'kar', 'ka', 'ki', 'ke', 'ko', 'se', 'par', 'mein', 'aur', 'bhi',
         'vajan', 'wajan', 'vazan', 'wazan', 'bacche', 'baccha', 'bachche', 'dobara',
     ];
@@ -287,7 +290,9 @@ final class WeightChain
         if (mb_strlen($t) < 4) return 'Too short to be a reason';
         // Only confirms the weight ("value is correct", "weight verified by sister", "wieght varified twice") — not a reason.
         // Doubtful when the text has a confirmation word (spelling slips allowed) and nothing else but filler and numbers.
-        $tokens  = preg_split('/[^\p{L}\p{M}]+/u', mb_strtolower($t), -1, PREG_SPLIT_NO_EMPTY);
+        // "after feed" / "before feeding" only says when it was weighed (feeds as a cause, e.g. "feeds increased", still counts)
+        $plain   = preg_replace('/\b(after|before)\s+(the\s+)?(feed|feeds|feeding)\b/u', ' ', mb_strtolower($t));
+        $tokens  = preg_split('/[^\p{L}\p{M}]+/u', $plain, -1, PREG_SPLIT_NO_EMPTY);
         $confirm = false; $other = false;
         foreach ($tokens as $w) {
             if (self::isWord($w, self::CONFIRM_WORDS)) { $confirm = true; continue; }
@@ -299,15 +304,19 @@ final class WeightChain
         return null;
     }
 
-    /** $w is one of $list, allowing a spelling slip in Latin words of 5+ letters: 1 letter (5 letters), 2 (6+) — "corect", "varified", "wieght". */
+    /** $w is one of $list, allowing a spelling slip in Latin words of 4+ letters with the same first letter: 1 letter (4–5 letters), 2 (6+) — "valu", "corect", "varified", "wieght". */
     private static function isWord(string $w, array $list): bool
     {
         if (in_array($w, $list, true)) return true;
         $n = strlen($w);
-        if ($n < 5 || preg_match('/[^a-z]/', $w)) return false;
+        if ($n < 4 || preg_match('/[^a-z]/', $w)) return false;
         $max = $n >= 6 ? 2 : 1;
         foreach ($list as $x) {
-            if (abs(strlen($x) - $n) <= $max && strlen($x) >= 5 && !preg_match('/[^a-z]/', $x) && levenshtein($w, $x) <= $max) return true;
+            // same first letter, so "gain" never passes for "again"
+            if ($x[0] !== $w[0] || abs(strlen($x) - $n) > $max || strlen($x) < 4 || preg_match('/[^a-z]/', $x)) continue;
+            $d = levenshtein($w, $x);
+            if ($d <= $max) return true;
+            if ($d === 2 && count_chars($w, 1) === count_chars($x, 1)) return true;   // two letters swapped: vlaue, wieght
         }
         return false;
     }
