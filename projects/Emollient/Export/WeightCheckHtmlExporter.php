@@ -153,6 +153,7 @@ class WeightCheckHtmlExporter implements ExporterInterface
             'chart'   => $p['chart'] ?: (object)[],
             'fix'     => $p['corrections'] ?? [],
             'review'  => $p['review'] ?? [],
+            'swingBabies' => array_values(array_filter($p['babies'] ?? [], fn($b) => ($b['see_saw'] ?? 0) > 0)),
             'reasons' => $p['reasons'] ?? [],
             'reasonsBySite' => $p['reasonsBySite'] ?: (object)[],
             'dc'      => array_slice(array_values(array_filter($p['byDc'] ?? [], fn($d) => $d['reason_missing_asked'] + $d['reason_doubtful'] > 0)), 0, 20),
@@ -189,6 +190,11 @@ class WeightCheckHtmlExporter implements ExporterInterface
 .wc-chart .cv{position:relative;height:270px}
 .wc-rec{color:#1a5ea8;font-weight:600;text-decoration:none}
 .wc-sub{color:#666;font-size:11px}
+.ws-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:10px;padding:10px 12px}
+.ws-card{border:1px solid #e3e7ec;border-radius:8px;padding:6px 6px 4px;background:#fff;cursor:pointer}
+.ws-card:hover,.ws-card:focus{border-color:#7b1fa2;outline:none}
+.ws-h{display:flex;justify-content:space-between;font-size:12px;color:#2e4057}.ws-f{font-size:11px;color:#666}
+.ws-card canvas{width:100%;height:64px}
 #wcModal{display:none;position:fixed;inset:0;background:rgba(20,33,61,.45);z-index:50}
 #wcModal .box{background:#fff;max-width:980px;margin:4vh auto;border-radius:10px;padding:14px 18px;max-height:90vh;overflow:auto}
 #wcModal .close{float:right;cursor:pointer;font-size:22px;border:0;background:none}
@@ -226,6 +232,18 @@ class WeightCheckHtmlExporter implements ExporterInterface
       <div class="wc-chart"><h4>Change per day (g/day): green within 20 g, amber within 40 g, red beyond</h4><div class="cv"><canvas id="cHist"></canvas></div></div>
       <div class="wc-chart"><h4>Data collectors with most missing / doubtful reasons</h4><div class="cv"><canvas id="cDc"></canvas></div></div>
     </div>
+  </div>
+
+  <div class="wm-section-wrap">
+    <div class="wm-section-title"><span class="wm-section-name">Swings: babies whose weight jumps and comes back</span>
+      <span class="wm-section-meta">See-saw = a change beyond the allowance followed within 2 days by a move back that is also beyond the allowance. Click a chart for the full view</span></div>
+    <div class="wc-filters">
+      <label>Site <select id="wsSite" onchange="wsRender()"><option value="">All sites</option>{$siteOpts}</select></label>
+      <label>Sort <select id="wsSort" onchange="wsRender()"><option value="saw">Most see-saws</option><option value="move">Most movement beyond net change</option><option value="id">Record ID</option></select></label>
+      <span id="wsCount"></span>
+      <button class="wm-btn wm-btn-secondary" onclick="wsExport('{$fileStem}_swings')" title="Babies with a see-saw: Summary, All sites and one sheet per site">&#8659; Excel (swings)</button>
+    </div>
+    <div id="wsGrid" class="ws-grid"></div>
   </div>
 
   <div class="wm-section-wrap">
@@ -291,9 +309,15 @@ class WeightCheckHtmlExporter implements ExporterInterface
 </div>
 <div id="wcModal" onclick="if(event.target===this)wcClose()"><div class="box">
   <button class="close" onclick="wcClose()">&times;</button>
-  <h3 id="wcBabyTitle" style="margin:0 0 4px"></h3>
-  <div style="font-size:12px;color:#555;margin-bottom:6px">Line = weights in order. Shaded bar at each weight = the range allowed from the previous weight. Point colour = status of the change ending there.</div>
-  <div style="position:relative;height:340px"><canvas id="cBaby"></canvas></div>
+  <h3 id="wcBabyTitle" style="margin:0 0 2px"></h3>
+  <div id="wcBabySub" style="font-size:12px;color:#555;margin-bottom:6px"></div>
+  <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;font-size:12px">
+    <span>Show</span><button id="wcUnitG" class="wm-btn" aria-pressed="true" onclick="wcSetUnit('g')">grams</button>
+    <button id="wcUnitP" class="wm-btn wm-btn-secondary" aria-pressed="false" onclick="wcSetUnit('pct')">% of birth weight</button>
+    <span style="color:#555">Red = beyond the allowance &middot; purple = see-saw (jumped and came back within 2 days) &middot; hover a point for both grams and %</span>
+  </div>
+  <div style="position:relative;height:230px"><canvas id="cBaby" role="img" aria-label="Weight by day for the selected baby"></canvas></div>
+  <div style="position:relative;height:190px;margin-top:4px"><canvas id="cBabyD" role="img" aria-label="Change per day against the allowance for the selected baby"></canvas></div>
   <table class="wc-table" id="wcBabyTbl" style="margin-top:10px"></table>
 </div></div>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
@@ -333,27 +357,82 @@ function wcCharts(){
     {label:'Doubtful',data:dc.map(function(d){return d.reason_doubtful;}),backgroundColor:'#e67e22'}].map(function(x){x.maxBarThickness=26;return x;})},
     options:Object.assign({},WC_OPT,{indexAxis:'y',plugins:{legend:leg},scales:{x:{stacked:true,beginAtZero:true,ticks:{precision:0}},y:{stacked:true,ticks:{font:{size:10}}}}})});
 }
-var wcBabyChart=null;
+var wcBabyCharts=[], wcUnit='g', wcCur=null;
+function wcSetUnit(u){ wcUnit=u; document.getElementById('wcUnitG').setAttribute('aria-pressed', u==='g'); document.getElementById('wcUnitP').setAttribute('aria-pressed', u==='pct');
+  document.getElementById('wcUnitG').className='wm-btn'+(u==='g'?'':' wm-btn-secondary'); document.getElementById('wcUnitP').className='wm-btn'+(u==='pct'?'':' wm-btn-secondary');
+  if(wcCur) wcBaby(wcCur); }
+function wcPct(v,bw){ return bw ? Math.round(v/bw*1000)/10 : null; }
+function wcSgn(v){ return (v>0?'+':'')+v; }
 function wcBaby(id){
-  var b=WC.chart[id]; if(!b) return;
-  var pts=b.pts, st=b.st;
-  var labels=pts.map(function(p){return p[0];}), wts=pts.map(function(p){return p[2];});
-  var ranges=pts.map(function(p,i){ if(i===0) return null; var a=st[i-1][2]; return [pts[i-1][2]-a, pts[i-1][2]+a]; });
-  var all=wts.slice(); ranges.forEach(function(r){ if(r){ all.push(r[0]); all.push(r[1]); } });
-  var yLo=Math.min.apply(null,all), yHi=Math.max.apply(null,all);
-  var colors=pts.map(function(p,i){ return i===0?'#14213d':(WC_ST[st[i-1][3]]||'#1f6f7f'); });
-  document.getElementById('wcBabyTitle').textContent='Record '+id+' \u2014 '+b.site+', '+b.arm;
+  var b=WC.chart[id]; if(!b) return; wcCur=id;
+  var pts=b.pts, st=b.st, bw=b.bw, pc=(wcUnit==='pct'&&bw);
+  var labels=pts.map(function(p){return p[0];});
+  var val=function(g){ return pc ? wcPct(g,bw) : Math.round(g); };
+  var unit=pc?'% of birth weight':'g';
+  var over=pts.map(function(p,i){ return i>0 && Math.abs(st[i-1][1])>st[i-1][2]; });
+  var saw=pts.map(function(p,i){ return i>0 && !!st[i-1][7]; });
+  var colors=pts.map(function(p,i){ return i===0?'#14213d':(saw[i]?'#7b1fa2':(over[i]?'#c0392b':(WC_ST[st[i-1][3]]||'#1f6f7f'))); });
+  document.getElementById('wcBabyTitle').textContent='Record '+id+' \u2014 '+b.site+', '+b.arm+(bw?' \u2014 birth weight '+Math.round(bw)+' g':'');
+  document.getElementById('wcBabySub').textContent=(b.saw?b.saw+' see-saw jump'+(b.saw>1?'s':'')+'; ':'')+'total movement '+b.move+' g for a net change of '+wcSgn(b.net)+' g';
   document.getElementById('wcModal').style.display='block';
-  if(wcBabyChart) wcBabyChart.destroy();
-  if(window.Chart) wcBabyChart=new Chart(document.getElementById('cBaby'),{data:{labels:labels,datasets:[
-    {type:'line',label:'Weight (g)',data:wts,borderColor:'#14213d',pointBackgroundColor:colors,pointBorderColor:colors,pointRadius:6,tension:0,order:1},
-    {type:'bar',label:'Allowed range from previous weight',data:ranges,backgroundColor:'rgba(31,111,127,.18)',borderColor:'rgba(31,111,127,.5)',borderWidth:1,barPercentage:.5,order:2}]},
-    options:Object.assign({},WC_OPT,{plugins:{legend:{position:'bottom'},tooltip:{callbacks:{afterBody:function(items){
-      var i=items[0].dataIndex; if(i===0) return ''; var s=st[i-1]; return ['Change '+(s[1]>0?'+':'')+s[1]+' g (allowed '+s[2]+' g)', s[3], s[4]?('Reason: '+s[4]):'', s[5]==='Y'?'Likely entry error':''];}}}},
-      scales:{y:{beginAtZero:false,suggestedMin:yLo-20,suggestedMax:yHi+20,title:{display:true,text:'grams'}}}})});
-  var h='<tr><th>Comparison</th><th>Change (g)</th><th>Allowed (g)</th><th>Status</th><th>Reason</th><th>In period</th></tr>';
-  st.forEach(function(s){ h+='<tr><td>'+wcEsc(s[0])+'</td><td class="num">'+(s[1]>0?'+':'')+s[1]+'</td><td class="num">'+s[2]+'</td><td><span style="color:'+(WC_ST[s[3]]||'#333')+';font-weight:600">'+wcEsc(s[3])+(s[5]==='Y'?' \u00b7 likely entry error':'')+'</span></td><td>'+wcEsc(s[4])+'</td><td>'+(s[6]?'Y':'')+'</td></tr>'; });
+  wcBabyCharts.forEach(function(c){c.destroy();}); wcBabyCharts=[];
+  if(!window.Chart) return;
+  var tip=function(i){ if(i===0) return ['Weight '+Math.round(pts[0][2])+' g'+(bw?' ('+wcPct(pts[0][2],bw)+'%)':'')];
+    var s=st[i-1], d=Math.max(1,pts[i][1]-pts[i-1][1]);
+    return ['Weight '+Math.round(pts[i][2])+' g'+(bw?' ('+wcPct(pts[i][2],bw)+'% of BW)':''),
+            'Change '+wcSgn(Math.round(s[1]))+' g'+(bw?' ('+wcSgn(wcPct(s[1],bw))+'%)':'')+' in '+d+' day'+(d>1?'s':'')+', allowed \u00b1'+s[2]+' g',
+            s[3], s[4]?('Reason: '+s[4]):'', s[5]==='Y'?'Likely entry error':'', s[7]?('See-saw: '+s[7]):''].filter(Boolean); };
+  wcBabyCharts.push(new Chart(document.getElementById('cBaby'),{type:'line',data:{labels:labels,datasets:[
+    {label:'Weight ('+unit+')',data:pts.map(function(p){return val(p[2]);}),borderColor:'#14213d',borderWidth:2,tension:0,
+     pointBackgroundColor:colors,pointBorderColor:colors,pointRadius:pts.map(function(p,i){return over[i]||saw[i]?6:3;})}]},
+    options:Object.assign({},WC_OPT,{plugins:{legend:{display:false},tooltip:{callbacks:{label:function(){return '';},afterBody:function(it){return tip(it[0].dataIndex);}}}},
+      scales:{x:{display:false},y:{title:{display:true,text:pc?'% of birth weight':'grams'}}}})}));
+  var per=pts.map(function(p,i){ if(i===0) return null; var d=Math.max(1,p[1]-pts[i-1][1]); var g=st[i-1][1]/d; return pc?Math.round(g/bw*1000)/10:Math.round(g); });
+  var allow=pts.map(function(p,i){ if(i===0) return null; var d=Math.max(1,p[1]-pts[i-1][1]); var g=st[i-1][2]/d; return pc?Math.round(g/bw*1000)/10:Math.round(g); });
+  wcBabyCharts.push(new Chart(document.getElementById('cBabyD'),{data:{labels:labels,datasets:[
+    {type:'bar',label:'Change per day',data:per,backgroundColor:pts.map(function(p,i){return saw[i]?'#7b1fa2':(over[i]?'#c0392b':'#9aa5b1');}),maxBarThickness:22,borderRadius:3,order:2},
+    {type:'line',label:'Allowed',data:allow,borderColor:'#555',borderWidth:1.5,borderDash:[6,4],pointRadius:0,stepped:'middle',order:1},
+    {type:'line',label:'Allowed',data:allow.map(function(v){return v===null?null:-v;}),borderColor:'#555',borderWidth:1.5,borderDash:[6,4],pointRadius:0,stepped:'middle',order:1}]},
+    options:Object.assign({},WC_OPT,{plugins:{legend:{display:false},tooltip:{filter:function(t){return t.datasetIndex===0;},callbacks:{label:function(){return '';},afterBody:function(it){return tip(it[0].dataIndex);}}}},
+      scales:{x:{ticks:{autoSkip:false,maxRotation:60,font:{size:10}}},y:{title:{display:true,text:pc?'% of BW per day':'g per day'},ticks:{callback:function(v){return wcSgn(v);}}}}})}));
+  var h='<tr><th>Comparison</th><th>Weight (g)</th><th>% of BW</th><th>Change (g)</th><th>Change (% of BW)</th><th>Allowed (g)</th><th>Status</th><th>Reason</th><th>See-saw</th><th>In period</th></tr>';
+  st.forEach(function(s,i){ var p=pts[i+1];
+    h+='<tr><td>'+wcEsc(s[0])+'</td><td class="num">'+Math.round(p[2])+'</td><td class="num">'+(bw?wcPct(p[2],bw):'')+'</td><td class="num">'+wcSgn(Math.round(s[1]))+'</td><td class="num">'+(bw?wcSgn(wcPct(s[1],bw)):'')+'</td><td class="num">'+s[2]+'</td>'
+      +'<td><span style="color:'+(WC_ST[s[3]]||'#333')+';font-weight:600">'+wcEsc(s[3])+(s[5]==='Y'?' \u00b7 likely entry error':'')+'</span></td><td>'+wcEsc(s[4])+'</td><td class="wc-sub">'+wcEsc(s[7])+'</td><td>'+(s[6]?'Y':'')+'</td></tr>'; });
   document.getElementById('wcBabyTbl').innerHTML=h;
+}
+// Site view: one small chart per baby with a see-saw, most see-saws first
+function wsRender(){
+  var s=document.getElementById('wsSite').value, sort=document.getElementById('wsSort').value, g=document.getElementById('wsGrid');
+  var ids=Object.keys(WC.chart).filter(function(id){ var b=WC.chart[id]; return b.saw>0 && (!s||b.site===s); });
+  ids.sort(function(x,y){ var a=WC.chart[x], b=WC.chart[y];
+    if(sort==='move') return (b.move-Math.abs(b.net))-(a.move-Math.abs(a.net));
+    if(sort==='id') return x.localeCompare(y,undefined,{numeric:true});
+    return (b.saw-a.saw)||((b.move-Math.abs(b.net))-(a.move-Math.abs(a.net))); });
+  document.getElementById('wsCount').textContent=ids.length+' bab'+(ids.length===1?'y':'ies')+' with a see-saw';
+  g.innerHTML=ids.slice(0,300).map(function(id){ var b=WC.chart[id];
+    return '<div class="ws-card" role="button" tabindex="0" data-id="'+wcEsc(id)+'" onclick="wcBaby(this.dataset.id)" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();wcBaby(this.dataset.id);}">'
+      +'<div class="ws-h"><b>'+wcEsc(id)+'</b><span>'+wcEsc(b.site)+'</span></div><canvas width="220" height="64"></canvas>'
+      +'<div class="ws-f">'+b.saw+' see-saw'+(b.saw>1?'s':'')+' \u00b7 moved '+b.move+' g, net '+wcSgn(b.net)+' g</div></div>'; }).join('');
+  Array.from(g.querySelectorAll('.ws-card')).forEach(function(card){ wsSpark(card.querySelector('canvas'), WC.chart[card.dataset.id]); });
+}
+function wsSpark(cv, b){
+  var x=cv.getContext('2d'), W=cv.width, H=cv.height, p=b.pts, st=b.st, n=p.length; if(n<2) return;
+  var w=p.map(function(q){return q[2];}), lo=Math.min.apply(null,w), hi=Math.max.apply(null,w), r=(hi-lo)||1;
+  var X=function(i){return 4+i*(W-8)/(n-1);}, Y=function(v){return H-5-(v-lo)/r*(H-10);};
+  x.strokeStyle='#14213d'; x.lineWidth=1.5; x.beginPath(); w.forEach(function(v,i){ i?x.lineTo(X(i),Y(v)):x.moveTo(X(i),Y(v)); }); x.stroke();
+  w.forEach(function(v,i){ if(!i) return; var s=st[i-1], c=s[7]?'#7b1fa2':(Math.abs(s[1])>s[2]?'#c0392b':null); if(!c) return;
+    x.fillStyle=c; x.beginPath(); x.arc(X(i),Y(v),3,0,7); x.fill(); });
+}
+function wsExport(name){
+  var s=document.getElementById('wsSite').value;
+  var rows=(WC.swingBabies||[]).filter(function(r){return !s||r.site===s;});
+  wcBook({name:name+(s?'_'+s:''), rows:rows, site:'site', cols:[['site','Site'],['record_id','Record'],['arm','Arm'],['birth_or_adm_wt_g','Birth (or admission) weight g'],
+    ['last_wt_g','Last weight g'],['last_pct_bw','Last weight % of BW'],['see_saw','See-saw jumps'],['see_saw_where','Where'],['total_movement_g','Total movement g'],
+    ['net_change_g','Net change g'],['movement_ratio','Movement / net'],['max_jump_g','Biggest change g'],['max_jump_pct_bw','Biggest change % of BW']],
+    widths:[8,10,12,12,10,10,8,90,10,10,9,10,10].map(function(w){return {wch:w};}),
+    summary:[['Babies with a see-saw',function(l){return l.length;}],['See-saw jumps',wcSum('see_saw')],
+             ['Median movement / net',function(l){ var v=l.map(function(r){return r.movement_ratio;}).filter(function(v){return v!=null;}).sort(function(a,b){return a-b;}); return v.length?v[Math.floor(v.length/2)]:''; }]]});
 }
 function wcClose(){document.getElementById('wcModal').style.display='none';}
 document.addEventListener('keydown',function(e){if(e.key==='Escape')wcClose();});
@@ -431,13 +510,13 @@ function wcExportFlagged(name){
 }
 // 2) To correct — one row per baby per day (follows Site and Record filters)
 var WC_FIX_COLS=[['site','Site'],['record_id','Record'],['arm','Arm'],['day','Day'],['form_date','Form date'],['previous','Previous weight'],
-  ['weight_g','Weight (g)'],['change','Change'],['reason_entered','Reason entered'],['issues','Issues'],['errors','Error(s)'],['to_do','What to do'],
+  ['weight_g','Weight (g)'],['weight_pct_bw','Weight (% of BW)'],['change','Change'],['change_pct_bw','Change (% of BW)'],['reason_entered','Reason entered'],['issues','Issues'],['errors','Error(s)'],['to_do','What to do'],
   ['fields_to_check','Field(s) to check'],['data_collector','Data collector']];
 function wcFixExport(name){
   var s=document.getElementById('wcSite').value, q=document.getElementById('wcSearch').value.toLowerCase();
   var rows=(WC.fix||[]).filter(function(r){ return (!s||r.site===s)&&(!q||String(r.record_id).toLowerCase().indexOf(q)!==-1); });
   var has=function(t){ return wcCount(function(r){ return String(r.errors).indexOf(t)>=0; }); };
-  wcBook({name:name+(s?'_'+s:''), cols:WC_FIX_COLS, rows:rows, site:'site', widths:[8,10,12,10,11,18,10,30,30,7,50,60,34,16].map(function(w){return {wch:w};}),
+  wcBook({name:name+(s?'_'+s:''), cols:WC_FIX_COLS, rows:rows, site:'site', widths:[8,10,12,10,11,18,10,9,30,9,30,7,50,60,34,16].map(function(w){return {wch:w};}),
     summary:[['Babies', function(l){return new Set(l.map(function(r){return r.record_id;})).size;}], ['Days to correct', function(l){return l.length;}],
              ['No reason entered', has('no reason entered')], ['Reason doubtful', has('Reason doubtful')], ['Likely entry error', has('Likely entry error')]]});
 }
@@ -462,12 +541,12 @@ function wrExport(name){
 // 4) Reason review — every reason with its weights (follows the review filters and sort)
 var RV_COLS=[['site','Site'],['record_id','Record'],['arm','Arm'],['day','Day'],['day_no','Day no.'],['form_date','Form date'],['previous','Previous'],
   ['previous_wt_g','Previous weight (g)'],['weight_g','Weight (g)'],['change_g','Change (g)'],['days_apart','Days apart'],['change_per_day_g','Change per day (g)'],
-  ['allowed_g','Allowed (g)'],['direction','Gain / loss'],['appreciable','Appreciable'],['reason_entered','Reason entered'],['auto_check','Auto check'],
+  ['allowed_g','Allowed (g)'],['weight_pct_bw','Weight (% of BW)'],['change_pct_bw','Change (% of BW)'],['see_saw','See-saw'],['direction','Gain / loss'],['appreciable','Appreciable'],['reason_entered','Reason entered'],['auto_check','Auto check'],
   ['auto_comment','Auto comment'],['likely_entry_error','Likely entry error'],['data_collector','Data collector'],
   ['researcher_verdict','Researcher verdict (Acceptable / Not acceptable / Query)'],['researcher_comment','Researcher comment']];
 function rvExport(name){
   wcBook({name:name, cols:RV_COLS, rows:rvCurrent(), site:'site',
-    widths:[8,10,12,9,7,11,10,10,10,9,7,9,9,9,9,50,11,34,9,16,24,40].map(function(w){return {wch:w};}),
+    widths:[8,10,12,9,7,11,10,10,10,9,7,9,9,9,9,8,9,9,50,11,34,9,16,24,40].map(function(w){return {wch:w};}),
     summary:[['Reasons', function(l){return l.length;}], ['Babies', function(l){return new Set(l.map(function(r){return r.record_id;})).size;}],
              ['Auto: Acceptable', wcCount(function(r){return r.auto_check==='Acceptable';})], ['Auto: Doubtful', wcCount(function(r){return r.auto_check==='Doubtful';})],
              ['Gain', wcCount(function(r){return r.direction==='Gain';})], ['Loss', wcCount(function(r){return r.direction==='Loss';})],
@@ -494,14 +573,14 @@ function rvRender(){
   l.forEach(function(r){ if(shown>=3000) return; shown++;
     h+='<tr><td>'+wcEsc(r.site)+'</td><td><a href="#" class="wc-rec" data-id="'+wcEsc(r.record_id)+'" onclick="wcBaby(this.dataset.id);return false">'+wcEsc(r.record_id)+'</a></td>'
       +'<td>'+wcEsc(r.day)+'</td><td class="num">'+wcEsc(r.form_date)+'</td><td class="num">'+r.previous_wt_g+'</td><td class="num">'+r.weight_g+'</td>'
-      +'<td class="num"><b>'+(r.change_g>0?'+':'')+r.change_g+'</b>'+(r.days_apart>1?' <span class="wc-sub">('+r.days_apart+' d)</span>':'')+'</td><td class="num">'+(r.change_per_day_g>0?'+':'')+r.change_per_day_g+'</td>'
+      +'<td class="num"><b>'+(r.change_g>0?'+':'')+r.change_g+'</b>'+(r.days_apart>1?' <span class="wc-sub">('+r.days_apart+' d)</span>':'')+(r.change_pct_bw!=null?'<div class="wc-sub">'+(r.change_pct_bw>0?'+':'')+r.change_pct_bw+'% of BW</div>':'')+'</td><td class="num">'+(r.change_per_day_g>0?'+':'')+r.change_per_day_g+'</td>'
       +'<td class="num">'+r.allowed_g+'</td><td>'+r.direction+(r.appreciable==='Y'?'':' <span class="wc-sub">(within)</span>')+'</td><td>'+wcEsc(r.reason_entered)+'</td>'
       +'<td><span class="wc-badge '+(r.auto_check==='Acceptable'?'wc-green':'wc-amber')+'">'+r.auto_check+'</span>'+(r.auto_comment?'<div class="wc-sub">'+wcEsc(r.auto_comment)+'</div>':'')+'</td>'
       +'<td class="wc-sub">'+wcEsc(r.data_collector)+'</td></tr>'; });
   document.getElementById('rvTbl').innerHTML=h;
   document.getElementById('rvCount').textContent=l.length+' shown'+(l.length>shown?' (first '+shown+' on screen; the Excel has all)':'');
 }
-wcFilter(); wrFilter(); rvRender();
+wcFilter(); wrFilter(); rvRender(); wsRender();
 </script>
 </body>
 </html>

@@ -247,9 +247,77 @@ final class WeightChain
                 'likely_entry_error' => $error ? 'Y' : '',
                 'data_collector' => $z['kind'] === 'daily' ? (trim((string)($z['dc'] ?? '')) ?: '(name not recorded)') : '',
                 'comment'     => implode('; ', $comment),
+                'see_saw'     => '',
+                'see_saw_note'=> '',
             ];
         }
+        self::markSeeSaw($points, $steps);
+        // % of birth weight (admission weight if no birth weight) — for charts and tables beside the grams
+        $base = $b['birth_wt'] ?? ($b['adm_wt'] ?? ($points[0]['wt'] ?? null));
+        foreach ($steps as &$st) {
+            $st['base_wt_g']     = $base;
+            $st['to_pct_bw']     = $base ? round($st['to_wt_g'] / $base * 100, 1) : null;
+            $st['change_pct_bw'] = $base ? round($st['change_g'] / $base * 100, 1) : null;
+        }
+        unset($st);
         return $steps;
+    }
+
+    /** Days within which a jump must come back to count as a see-saw. */
+    public const SEESAW_DAYS = 2;
+
+    /**
+     * See-saw: an appreciable jump (point a → b) followed, within SEESAW_DAYS days, by a move back in the opposite
+     * direction that is itself beyond the allowance for those days — next day (+105 then −130) or over two days
+     * (+100, −20, −90). Small wobbles back (+20) and real jumps that stay do not count.
+     * Marks the jump step (a → b): see_saw = Y and a note "Day 5 → Day 6 → Day 7: 1515 → 1620 → 1490 g".
+     * $steps[k] is points[k] → points[k+1].
+     */
+    public static function markSeeSaw(array $points, array &$steps): void
+    {
+        $n = count($points);
+        for ($i = 1; $i < $n - 1; $i++) {
+            $a = $points[$i - 1]; $b = $points[$i];
+            $jump = $b['wt'] - $a['wt'];
+            if (abs($jump) <= self::allowance($a['day'], $b['day'])) continue;
+            for ($j = $i + 1; $j < $n && $points[$j]['day'] - $b['day'] <= self::SEESAW_DAYS; $j++) {
+                $c    = $points[$j];
+                $back = $c['wt'] - $b['wt'];
+                if ($back == 0 || ($back > 0) === ($jump > 0)) continue;          // must turn back
+                if (abs($back) <= self::allowance($b['day'], $c['day'])) continue; // and by more than the allowance
+                $path = [$a];
+                for ($k = $i; $k <= $j; $k++) $path[] = $points[$k];
+                $steps[$i - 1]['see_saw']      = 'Y';
+                $steps[$i - 1]['see_saw_note'] = implode(' → ', array_column($path, 'pt')) . ': '
+                    . implode(' → ', array_map(fn($p) => round($p['wt']), $path)) . ' g ('
+                    . ($jump > 0 ? '+' : '') . round($jump) . ' g then back ' . ($back > 0 ? '+' : '') . round($back) . ' g)';
+                break;
+            }
+        }
+    }
+
+    /**
+     * Per-baby swing measures over a list of steps (in order):
+     * see-saw count, total movement (sum of |changes|), net change, ratio, biggest jump in g and % of birth weight.
+     */
+    public static function swingStats(array $steps): array
+    {
+        $move = 0.0; $max = 0.0; $maxPct = 0.0; $saw = [];
+        foreach ($steps as $s) {
+            $move += abs($s['change_g']);
+            if (abs($s['change_g']) > abs($max)) { $max = $s['change_g']; $maxPct = $s['change_pct_bw'] ?? 0; }
+            if (($s['see_saw'] ?? '') === 'Y') $saw[] = $s['see_saw_note'];
+        }
+        $net = $steps ? end($steps)['to_wt_g'] - $steps[0]['from_wt_g'] : 0;
+        return [
+            'see_saw'           => count($saw),
+            'see_saw_where'     => implode('; ', $saw),
+            'total_movement_g'  => round($move),
+            'net_change_g'      => round($net),
+            'movement_ratio'    => abs($net) >= 1 ? round($move / abs($net), 1) : ($move > 0 ? null : 0),
+            'max_jump_g'        => round($max),
+            'max_jump_pct_bw'   => $maxPct,
+        ];
     }
 
     /** Allowance in grams between two study days. */
@@ -398,6 +466,8 @@ final class WeightChain
             'wt_app_before'   => ['label' => 'Before ' . date('j M Y', strtotime(self::REASON_FROM)) . ' (reason not required)', 'role' => 'sub2', 'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
             'wt_within_reason'=> ['label' => 'Reason entered although within allowance', 'role' => 'sub',     'section' => 'Weight comparisons', 'pct_of' => 'wt_steps'],
             'wt_entry_error'  => ['label' => 'Likely entry error (change per day ' . self::ENTRY_ERROR_PCT . '% of weight or more)', 'role' => 'sub', 'section' => 'Weight comparisons', 'pct_of' => 'wt_steps'],
+            'wt_see_saw'      => ['label' => 'See-saw jumps (beyond allowance and back within ' . self::SEESAW_DAYS . ' days)', 'role' => 'sub', 'section' => 'Weight comparisons', 'pct_of' => 'wt_steps'],
+            'wt_see_saw_babies' => ['label' => 'Babies with a see-saw', 'role' => 'sub', 'section' => 'Weight comparisons', 'pct_of' => 'wt_babies'],
         ];
     }
 
@@ -416,7 +486,7 @@ final class WeightChain
     {
         $out = [];
         foreach (array_keys(self::meta()) as $m) $out[$m] = ['Total' => 0];
-        $babies = [];
+        $babies = []; $saw = [];
         foreach ($steps as $s) {
             $site = $s['site'] !== '' ? $s['site'] : '(no site)';
             $babies[$site][$s['record_id']] = true;
@@ -425,8 +495,14 @@ final class WeightChain
             if ($s['appreciable'] === 'Y') self::inc($out, 'wt_appreciable', $site);
             if (isset(self::STATUS_METRIC[$s['status']])) self::inc($out, self::STATUS_METRIC[$s['status']], $site);
             if (($s['likely_entry_error'] ?? '') === 'Y') self::inc($out, 'wt_entry_error', $site);
+            if (($s['see_saw'] ?? '') === 'Y') {
+                self::inc($out, 'wt_see_saw', $site);
+                $saw[$site][$s['record_id']] = true;
+                $saw['Total'][$s['record_id']] = true;
+            }
         }
         foreach ($babies as $site => $ids) $out['wt_babies'][$site] = count($ids);
+        foreach ($saw as $site => $ids) $out['wt_see_saw_babies'][$site] = count($ids);
         return $out;
     }
 

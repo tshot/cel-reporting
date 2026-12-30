@@ -62,11 +62,15 @@ class WeightCheckAggregator extends AbstractAggregator
             $own = WeightChain::inPeriod($all, $this->dateFrom, $this->dateTo);
             if (!$own) continue;
             array_push($steps, ...$own);
-            if (WeightChain::flagged($own)) {
+            $sw = WeightChain::swingStats($own);
+            if (WeightChain::flagged($own) || $sw['see_saw'] > 0) {
+                $base = $all[0]['base_wt_g'] ?? null;
                 $chart[(string)$id] = [
-                    'site' => $site, 'arm' => $b['arm'],
+                    'site' => $site, 'arm' => $b['arm'], 'bw' => $base, 'saw' => $sw['see_saw'], 'move' => $sw['total_movement_g'], 'net' => $sw['net_change_g'],
                     'pts'  => array_map(fn($p) => [$p['pt'], $p['day'], $p['wt'], $p['date']], WeightChain::points($b)),
-                    'st'   => array_map(fn($s) => [$s['step'], $s['change_g'], $s['allowed_g'], $s['status'], $s['reason'], $s['likely_entry_error'], $s['to_date'] >= ($this->dateFrom ?? '') && $s['to_date'] <= ($this->dateTo ?? '9999')], $all),
+                    // [step, change g, allowed g, status, reason, entry error, in period, see-saw note]
+                    'st'   => array_map(fn($s) => [$s['step'], $s['change_g'], $s['allowed_g'], $s['status'], $s['reason'], $s['likely_entry_error'],
+                                                  $s['to_date'] >= ($this->dateFrom ?? '') && $s['to_date'] <= ($this->dateTo ?? '9999'), $s['see_saw_note']], $all),
                 ];
             }
 
@@ -84,6 +88,9 @@ class WeightCheckAggregator extends AbstractAggregator
                 'redcap_did_not_ask'=> $cnt(WeightChain::S_NOT_ASKED),
                 'first_wt_g'        => $own[0]['from_wt_g'],
                 'last_wt_g'         => end($own)['to_wt_g'],
+                'birth_or_adm_wt_g' => $own[0]['base_wt_g'],
+                'last_pct_bw'       => end($own)['to_pct_bw'],
+            ] + $sw + [
                 'trail'             => implode(' | ', array_map(fn($s) => $s['step'] . ' ' . ($s['change_g'] > 0 ? '+' : '') . $s['change_g'], $own)),
             ];
         }
@@ -133,6 +140,11 @@ class WeightCheckAggregator extends AbstractAggregator
                 $issues[] = ['field' => null, 'error' => 'Likely entry error: change is ' . ($pct !== null ? "{$pct}% of the weight per day" : 'very large'),
                              'to_do' => 'Check this weight and the previous one against the register; correct the one mistyped'];
             }
+            if (($s['see_saw'] ?? '') === 'Y') {
+                [, $toP] = array_pad(explode(' → ', $s['step']), 2, '');
+                $issues[] = ['field' => null, 'error' => 'See-saw: ' . $s['see_saw_note'],
+                             'to_do' => "Check the {$toP} weight against the register: a weight that jumps and comes back within " . WeightChain::SEESAW_DAYS . ' days is usually a weighing or entry error'];
+            }
             if ($s['status'] === WeightChain::S_MISSING) {
                 $issues[] = ['field' => 'dcm_wt_verify', 'error' => 'Weight changed beyond the allowance; no reason entered',
                              'to_do' => 'Enter why the weight changed (e.g. feeds, stool/urine, oedema, IV fluids)'];
@@ -155,6 +167,8 @@ class WeightCheckAggregator extends AbstractAggregator
                 'previous'       => $fromPt . ': ' . round($s['from_wt_g']) . ' g',
                 'weight_g'       => round($s['to_wt_g']),
                 'change'         => ($s['change_g'] > 0 ? '+' : '') . round($s['change_g']) . ' g in ' . $s['days_apart'] . ' day' . ($s['days_apart'] == 1 ? '' : 's') . " (allowed {$s['allowed_g']} g)",
+                'change_pct_bw'  => $s['change_pct_bw'],
+                'weight_pct_bw'  => $s['to_pct_bw'],
                 'reason_entered' => trim((string)$s['reason']) === '' ? '(blank)' : $s['reason'],
                 'errors'         => [],
                 'to_do'          => [],
@@ -179,7 +193,7 @@ class WeightCheckAggregator extends AbstractAggregator
             $r['to_do']           = $num($r['to_do']);
             $r['fields_to_check'] = implode(', ', array_unique($r['fields_to_check']));
             unset($r['_day']);
-            $cols = ['site', 'record_id', 'arm', 'day', 'form_date', 'previous', 'weight_g', 'change', 'reason_entered',
+            $cols = ['site', 'record_id', 'arm', 'day', 'form_date', 'previous', 'weight_g', 'weight_pct_bw', 'change', 'change_pct_bw', 'reason_entered',
                      'issues', 'errors', 'to_do', 'fields_to_check', 'data_collector'];
             return array_merge(array_flip($cols), $r);
         }, $out);
@@ -210,6 +224,9 @@ class WeightCheckAggregator extends AbstractAggregator
                 'change_g'        => round($s['change_g']),
                 'days_apart'      => $s['days_apart'],
                 'change_per_day_g'=> round($s['change_g'] / max(1, $s['days_apart'])),
+                'weight_pct_bw'   => $s['to_pct_bw'],
+                'change_pct_bw'   => $s['change_pct_bw'],
+                'see_saw'         => $s['see_saw'] ?? '',
                 'allowed_g'       => $s['allowed_g'],
                 'direction'       => $s['change_g'] > 0 ? 'Gain' : ($s['change_g'] < 0 ? 'Loss' : 'No change'),
                 'appreciable'     => $s['appreciable'],
