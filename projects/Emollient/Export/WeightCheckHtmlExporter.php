@@ -76,7 +76,7 @@ class WeightCheckHtmlExporter implements ExporterInterface
             'Allowance: 20 g for each day up to Day 3 and 40 g for each day after, added up over the days between the two weights (same day: one day\'s allowance). Gain and loss alike.',
             "Reason (dcm_wt_verify) is expected on the later day's daily form when it is dated on or after {$reasonFrom}. Birth → Admission and last day → Discharge have no reason field.",
             '"REDCap did not ask": the project\'s branching shows the reason box only on Days 2–3 (over 20 g) and Day 5 onwards (over 40 g), and only when the previous day was weighed — so never on Day 1 or Day 4, or after a missed day.',
-            'Doubtful reason: only a date, only a number, under 4 characters, a placeholder such as NA / ok / done, or text that only says the weight is correct ("weight correct", "weight verified", "rechecked") without saying why it changed.',
+            'Doubtful reason: only a date, only a number, under 4 characters, a placeholder such as NA / ok / done; only confirms the weight ("weight correct", "rechecked and accurate", "weight 3 time liya gya"); too vague ("poor progress", "baby not well"); or contradicts the change (e.g. NPO, stool, phototherapy given for a weight gain; oedema, IV fluids for a loss). KMC counts as a reason either way.',
             'A comparison counts in the period when its later weight is dated in the period. Site = enrolment site.',
             'Likely entry error: the change per day is ' . WeightChain::ENTRY_ERROR_PCT . '% of the earlier weight or more (e.g. 150 g in a day for a 1,500 g baby): check the weight itself before asking for a reason.',
             'Click a record ID in the list below to see that baby\'s weights on a chart.',

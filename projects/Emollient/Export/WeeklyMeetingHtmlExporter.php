@@ -276,7 +276,7 @@ class WeeklyMeetingHtmlExporter implements ExporterInterface
           . 'a day without a weight is skipped and the next weight is compared with the last one measured. '
           . 'Appreciable = change above 20 g per day up to Day 3 and 40 g per day after, added up over the days between. Counts are comparisons (first row: babies).',
             "Reason (dcm_wt_verify) on the later day&rsquo;s daily form; Birth &rarr; Admission and last day &rarr; Discharge have no reason field. &ldquo;REDCap did not ask&rdquo; = the form&rsquo;s branching hides the reason box (Day 1, Day 4, or the previous day not weighed). "
-          . 'Doubtful = only a date, only a number, under 4 characters, a placeholder, or only &ldquo;weight correct / verified&rdquo; without saying why it changed. Reason text and comment: Excel sheet &ldquo;Weight Flags&rdquo;; full trail: report &ldquo;Weight Check&rdquo;.',
+          . 'Doubtful = only a date, only a number, under 4 characters, a placeholder, only confirms the weight (&ldquo;weight correct / rechecked&rdquo;), too vague (&ldquo;poor progress&rdquo;), or contradicts the change (e.g. NPO for a gain). Reason text and comment: Excel sheet &ldquo;Weight Flags&rdquo;; full trail: report &ldquo;Weight Check&rdquo;.',
         ])
     );
 

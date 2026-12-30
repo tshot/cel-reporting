@@ -138,7 +138,7 @@ class WeightCheckAggregator extends AbstractAggregator
                              'to_do' => 'Enter why the weight changed (e.g. feeds, stool/urine, oedema, IV fluids)'];
             }
             if ($s['status'] === WeightChain::S_DOUBTFUL) {
-                $issues[] = ['field' => 'dcm_wt_verify', 'error' => 'Reason doubtful: ' . (WeightChain::reasonProblem($s['reason']) ?? 'not a reason'),
+                $issues[] = ['field' => 'dcm_wt_verify', 'error' => 'Reason doubtful: ' . (WeightChain::reasonProblem($s['reason'], (float)$s['change_g']) ?? 'not a reason'),
                              'to_do' => 'Replace with why the weight changed; a date, a number or "weight correct / verified" is not a reason'];
             }
             if (!$issues) continue;
@@ -196,7 +196,7 @@ class WeightCheckAggregator extends AbstractAggregator
             $r = trim((string)$s['reason']);
             if ($r === '') continue;
             [$fromPt, $toPt] = array_pad(explode(' → ', $s['step']), 2, '');
-            $why = WeightChain::reasonProblem($r);
+            $why = WeightChain::reasonProblem($r, (float)$s['change_g']);
             $out[] = [
                 'site'            => $s['site'],
                 'record_id'       => $s['record_id'],

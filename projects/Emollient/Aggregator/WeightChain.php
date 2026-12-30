@@ -51,7 +51,15 @@ final class WeightChain
         'verified', 'verify', 'verification', 'checked', 'check', 'rechecked', 'recheck', 'confirmed', 'confirm', 'crosschecked', 'crosscheck',
         'measured', 'remeasured', 'reweighed', 'weighed', 'reweight', 'taken', 'retaken', 'repeated', 'repeat', 'same', 'true', 'yes', 'valid', 'genuine',
         // Hindi / Hinglish
-        'सही', 'ठीक', 'जांच', 'जाँच', 'चेक', 'वेरीफाई', 'सत्यापित', 'दोबारा', 'नापा', 'मापा', 'sahi', 'theek', 'thik',
+        'सही', 'ठीक', 'जांच', 'जाँच', 'चेक', 'वेरीफाई', 'सत्यापित', 'दोबारा', 'नापा', 'मापा', 'लिया', 'sahi', 'theek', 'thik',
+        'liya', 'lia', 'liye', 'liyaa', 'napa', 'naapa', 'mapa', 'maapa', 'chek', 'jaanch', 'janch',
+    ];
+    /** General words that do not name a cause ("POOR PROGRESS", "baby not well"). */
+    private const VAGUE_WORDS = [
+        'poor', 'progress', 'not', 'good', 'well', 'sick', 'unwell', 'normal', 'condition', 'conditions', 'general', 'status', 'improving', 'improved',
+        'improvement', 'better', 'worse', 'stable', 'critical', 'serious', 'health', 'healthy', 'ill', 'illness', 'issue', 'problem', 'problems',
+        'medical', 'clinical', 'reason', 'reasons', 'growth', 'growing', 'development', 'natural', 'progressing', 'responding', 'response',
+        'kharab', 'theek', 'nahi', 'acha', 'achha', 'bimar', 'बीमार', 'खराब', 'नहीं', 'अच्छा', 'हालत', 'halat', 'tabiyat', 'तबीयत',
     ];
     /** Filler around a confirmation: says how / by whom it was checked, not why the weight changed. */
     private const FILLER_WORDS = [
@@ -61,12 +69,15 @@ final class WeightChain
         'as', 'per', 'from', 'in', 'at', 'to', 'of', 'for', 'and', 'i', 'we', 'me', 'my', 'our', 'done', 'did', 'do', 'physically', 'manually', 'personally',
         'myself', 'self', 'staff', 'nurse', 'sister', 'doctor', 'dr', 'team', 'register', 'nicu', 'sncu', 'machine', 'scale', 'weighing', 'another',
         'other', 'different', 'new', 'calibrated', 'digital', 'today', 'yesterday', 'now', 'found', 'is', 'kg', 'gm', 'gms', 'gram', 'grams', 'g',
-        'वजन', 'वज़न', 'है', 'था', 'थी', 'किया', 'गया', 'गई', 'ली', 'लिया', 'कर', 'करके', 'का', 'की', 'के', 'को', 'से', 'पर', 'बच्चे', 'बच्चा', 'नवजात',
+        'वजन', 'वज़न', 'है', 'था', 'थी', 'किया', 'गया', 'गई', 'ली', 'लिया', 'कर', 'करके', 'का', 'की', 'के', 'को', 'से', 'पर', 'बच्चे', 'बच्चा', 'नवजात', 'बार', 'यही', 'यह', 'ये',
         'मशीन', 'स्टाफ', 'नर्स', 'रजिस्टर', 'में', 'और', 'भी',
         // only describe the change ("weight gain", "loss of 50 g"), not its cause
         'gain', 'gained', 'gaining', 'loss', 'lost', 'losing', 'increase', 'increased', 'decrease', 'decreased', 'reduce', 'reduced', 'reduction',
         'change', 'changed', 'difference', 'diff', 'more', 'less', 'up', 'down', 'high', 'higher', 'low', 'lower', 'due', 'than', 'previous', 'yesterdays',
-        'hai', 'tha', 'thi', 'hua', 'kiya', 'gaya', 'gayi', 'liya', 'kar', 'ka', 'ki', 'ke', 'ko', 'se', 'par', 'mein', 'aur', 'bhi',
+        'shown', 'show', 'shows', 'showing', 'showed', 'reading', 'display', 'displayed',
+        'update', 'updated', 'child', 'childs', 's', 'completely', 'totally', 'fully', 'absolutely', 'perfectly', 'very', 'now', 'please', 'note',
+        'hai', 'tha', 'thi', 'hua', 'kiya', 'gaya', 'gayi', 'gya', 'gyi', 'h', 'hi', 'he', 'yahe', 'yahi', 'yehi', 'ye', 'yeh', 'yah', 'wahi', 'vahi',
+        'baar', 'bar', 'teen', 'char', 'ek', 'kar', 'ka', 'ki', 'ke', 'ko', 'se', 'par', 'mein', 'aur', 'bhi',
         'vajan', 'wajan', 'vazan', 'wazan', 'bacche', 'baccha', 'bachche', 'dobara',
     ];
 
@@ -186,7 +197,7 @@ final class WeightChain
             $allowed  = self::allowance($a['day'], $z['day']);
             $apprec   = abs($change) > $allowed;
             $reason   = $z['kind'] === 'daily' ? (string)$z['reason'] : '';
-            $doubt    = $reason !== '' ? self::reasonProblem($reason) : null;
+            $doubt    = $reason !== '' ? self::reasonProblem($reason, $change) : null;
 
             $hasField = $z['kind'] === 'daily';
             $formDate = $z['form_date'] ?? '';
@@ -276,7 +287,7 @@ final class WeightChain
      * null when the free-text reason looks like a real reason,
      * otherwise a short comment for the detailed report.
      */
-    public static function reasonProblem(string $r): ?string
+    public static function reasonProblem(string $r, ?float $change = null): ?string
     {
         $t = trim(preg_replace('/\s+/', ' ', $r));
         $l = strtolower($t);
@@ -300,8 +311,56 @@ final class WeightChain
             $other = true;
             break;
         }
-        if ($confirm && !$other) return 'Only says the weight is correct / verified, not why it changed';
+        if ($confirm && !$other) return 'Only confirms the weight, does not say why it changed';
+
+        // Too vague ("POOR PROGRESS", "baby not well", "condition sick"): only general words about the baby
+        $vague = false; $other = false;
+        foreach ($tokens as $w) {
+            if (self::isWord($w, self::VAGUE_WORDS)) { $vague = true; continue; }
+            if (self::isWord($w, self::FILLER_WORDS) || self::isWord($w, self::CONFIRM_WORDS)) continue;
+            $other = true;
+            break;
+        }
+        if ($vague && !$other) return 'Too vague, does not say what changed the weight';
+
+        // Contradicts the change: the cause named explains a loss but the weight went up, or the other way round
+        if ($change !== null && $change != 0) {
+            [$loss, $gain] = self::causeDirection($plain);
+            // causes that can go either way (KMC given / not given) — never a contradiction
+            if (preg_match('/' . self::EITHER_WAY . '/u', $plain)) { $loss = $gain = true; }
+            if ($change > 0 && $loss && !$gain) return 'Contradicts the change: reason explains a weight loss but the weight went up';
+            if ($change < 0 && $gain && !$loss) return 'Contradicts the change: reason explains a weight gain but the weight went down';
+        }
         return null;
+    }
+
+    /** Causes that make a baby lighter / heavier (English, Hindi, Hinglish). Gain causes said to be reducing count as loss. */
+    private const LOSS_CAUSES = [
+        '\\bnpo\\b', '\\bnbm\\b', 'nil (per )?or(al|ally)', 'feeds? (on )?hold', 'feeds? (stopped|withheld|not given|nahi)', 'not (taking|tolerating) feeds?',
+        'not feeding', 'poor(ly)? (feed|feeding|suck|sucking)', '(less|reduced|decreased|low) (feed|feeds|feeding|intake|milk)', 'feeds? (less|reduced|decreased)',
+        'vomit', 'vomiting', 'diarrh', 'loose (stool|motion)', '\\bstools?\\b', '\\burine\\b', 'urinat', '\\bpassed\\b', 'phototherapy', 'dehydrat', 'sepsis',
+        'fever', 'diuretic', 'lasix', 'furosemide', 'physiological', 'aspirat', '\\bulti', '\\bdast', 'potty', 'latrine', 'peshab', 'pesab', 'doodh nahi', 'dudh nahi',
+        'उल्टी', 'दस्त', 'पेशाब', 'दूध नहीं', 'फोटोथेरेपी',
+    ];
+    private const GAIN_CAUSES = [
+        'oedema', 'edema', 'swelling', 'sujan', 'सूजन', '\\biv ?f', 'iv fluid', '\\bfluids?\\b', '\\btpn\\b', 'overload',
+        'feeds? (increased|increase|stepped up|advanced|badhaya)', '(increase|increased|more) (feed|feeds|feeding|intake|milk)', 'full feeds?',
+    ];
+    private const EITHER_WAY = '(\\bkmc\\b|kangaroo|skin to skin|skin-to-skin|केएमसी)';
+    private const REDUCING = '(reduced|reducing|decreased|less|settled|subsided|resolved|resolving|kam|कम)';
+
+    /** @return array{0:bool,1:bool} [names a loss cause, names a gain cause] */
+    private static function causeDirection(string $l): array
+    {
+        $loss = false; $gain = false;
+        foreach (self::GAIN_CAUSES as $g) {
+            if (!preg_match('/' . $g . '/u', $l, $m, PREG_OFFSET_CAPTURE)) continue;
+            // "oedema reduced", "less swelling" → a loss
+            $around = substr($l, max(0, $m[0][1] - 20), strlen($m[0][0]) + 40);
+            if (preg_match('/' . self::REDUCING . '/u', $around)) $loss = true; else $gain = true;
+        }
+        foreach (self::LOSS_CAUSES as $c) if (preg_match('/' . $c . '/u', $l)) { $loss = true; break; }
+        return [$loss, $gain];
     }
 
     /** $w is one of $list, allowing a spelling slip in Latin words of 4+ letters with the same first letter: 1 letter (4–5 letters), 2 (6+) — "valu", "corect", "varified", "wieght". */
@@ -332,7 +391,7 @@ final class WeightChain
             'wt_steps'        => ['label' => 'Weight comparisons',                       'role' => 'primary', 'section' => 'Weight comparisons'],
             'wt_appreciable'  => ['label' => 'Appreciable change (beyond allowance)',    'role' => 'sub',     'section' => 'Weight comparisons', 'pct_of' => 'wt_steps'],
             'wt_app_reason'   => ['label' => 'Reason given',                             'role' => 'sub2',    'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
-            'wt_app_doubtful' => ['label' => 'Reason doubtful (date, number, placeholder, "weight correct")', 'role' => 'sub2', 'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
+            'wt_app_doubtful' => ['label' => 'Reason doubtful (date, number, only confirms the weight, too vague, contradicts the change)', 'role' => 'sub2', 'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
             'wt_app_missing'  => ['label' => 'Reason missing (REDCap asked)',            'role' => 'sub2',    'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
             'wt_app_not_asked'=> ['label' => 'Reason missing (REDCap did not ask)',      'role' => 'sub2',    'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
             'wt_app_no_field' => ['label' => 'Birth→Admission or last day→Discharge (no reason field)', 'role' => 'sub2', 'section' => 'Weight comparisons', 'pct_of' => 'wt_appreciable'],
