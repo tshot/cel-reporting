@@ -140,6 +140,12 @@ class WeightCheckAggregator extends AbstractAggregator
                 $issues[] = ['field' => null, 'error' => 'Likely entry error: change is ' . ($pct !== null ? "{$pct}% of the weight per day" : 'very large'),
                              'to_do' => 'Check this weight and the previous one against the register; correct the one mistyped'];
             }
+            if (($s['wt_note'] ?? '') !== '') {
+                [, $toP] = array_pad(explode(' → ', $s['step']), 2, '');
+                $issues[] = ['field' => $toP === 'Discharge' ? 'dis_baby_weight_1–3, dis_avg_wt' : 'dcm_newborn_weight_1–3, dcm_avg_wt',
+                             'error' => 'Weight reading: ' . $s['wt_note'],
+                             'to_do' => 'Correct the reading (9999 or 0 is not a weight; leave it blank if not taken), then save the form so the average is recalculated'];
+            }
             if (($s['see_saw'] ?? '') === 'Y') {
                 [, $toP] = array_pad(explode(' → ', $s['step']), 2, '');
                 $issues[] = ['field' => null, 'error' => 'See-saw: ' . $s['see_saw_note'],

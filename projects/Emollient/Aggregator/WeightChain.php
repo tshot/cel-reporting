@@ -11,8 +11,8 @@ namespace CEL\Projects\Emollient\Aggregator;
  * Weights compared in order, skipping any that were not measured:
  *   Birth weight      baby_birth_wt_hosp   (screening instance with baby_eligible_enroll = Yes), Day 0
  *   Admission weight  baby_weight_nicu     (same instance), Day 0
- *   Daily weights     dcm_avg_wt           (day1_arm_1 .. day28_arm_1; day = the REDCap event)
- *   Discharge weight  dis_avg_wt           only when a daily form has dcm_baby_discharged = Y;
+ *   Daily weights     mean of dcm_newborn_weight_1–3 (valid readings), else dcm_avg_wt (day1_arm_1 .. day28_arm_1; day = the REDCap event)
+ *   Discharge weight  mean of dis_baby_weight_1–3 (valid readings, WT_MIN..WT_MAX), else dis_avg_wt; only when a daily form has dcm_baby_discharged = Y;
  *                                          its day = the first such daily form
  * A missing daily weight is skipped: the next weight is compared with the last one measured.
  *
@@ -130,10 +130,13 @@ final class WeightChain
         }
         if (preg_match('/^day(\d+)_arm_\d+$/', $ev, $m) && (int)$m[1] >= 1 && (int)$m[1] <= 28 && $rep === '') {
             $n  = (int)$m[1];
-            $wt = self::wt($v('dcm_avg_wt'))
-               ?? self::mean([$v('dcm_newborn_weight_1'), $v('dcm_newborn_weight_2'), $v('dcm_newborn_weight_3')]);
+            // mean of the valid readings first; the calc dcm_avg_wt only when no reading is usable (see wt())
+            $raw = [$v('dcm_newborn_weight_1'), $v('dcm_newborn_weight_2'), $v('dcm_newborn_weight_3')];
+            $calc = self::wt($v('dcm_avg_wt'), true);
+            $wt   = self::mean($raw) ?? self::wt($v('dcm_avg_wt'));
             $babies[$id]['daily'][$n] = [
                 'wt'         => $wt,
+                'wt_note'    => self::readingNote($raw, $calc, $wt, 'dcm_avg_wt'),
                 'reason'     => $v('dcm_wt_verify'),
                 'date'       => self::ymd($v('dcm_datetime')),
                 'discharged' => $v('dcm_baby_discharged') === 'Y',
@@ -142,8 +145,10 @@ final class WeightChain
             return;
         }
         if ($ev === 'discharge_arm_1') {
-            $babies[$id]['dis_wt']   = self::wt($v('dis_avg_wt'))
-                ?? self::mean([$v('dis_baby_weight_1'), $v('dis_baby_weight_2'), $v('dis_baby_weight_3')]);
+            $raw  = [$v('dis_baby_weight_1'), $v('dis_baby_weight_2'), $v('dis_baby_weight_3')];
+            $calc = self::wt($v('dis_avg_wt'), true);
+            $babies[$id]['dis_wt']      = self::mean($raw) ?? self::wt($v('dis_avg_wt'));
+            $babies[$id]['dis_wt_note'] = self::readingNote($raw, $calc, $babies[$id]['dis_wt'], 'dis_avg_wt');
             $babies[$id]['dis_date'] = self::ymd($v('dis_datetime'));
         }
     }
@@ -174,12 +179,12 @@ final class WeightChain
             if ($disDay !== null && $n > $disDay) break;
             if ($d['wt'] === null) continue;
             $points[] = ['pt' => "Day {$n}", 'day' => $n, 'wt' => $d['wt'], 'date' => $d['date'] ?: $dayDate($n),
-                         'kind' => 'daily', 'reason' => $d['reason'], 'form_date' => $d['date'], 'dc' => $d['dc'] ?? ''];
+                         'kind' => 'daily', 'reason' => $d['reason'], 'form_date' => $d['date'], 'dc' => $d['dc'] ?? '', 'wt_note' => $d['wt_note'] ?? ''];
         }
         // A reason typed on a daily form whose weight is missing cannot be compared: ignored here.
         if ($disDay !== null && ($b['dis_wt'] ?? null) !== null) {
             $points[] = ['pt' => 'Discharge', 'day' => $disDay, 'wt' => $b['dis_wt'],
-                         'date' => ($b['dis_date'] ?? '') ?: $dayDate($disDay), 'kind' => 'dis'];
+                         'date' => ($b['dis_date'] ?? '') ?: $dayDate($disDay), 'kind' => 'dis', 'wt_note' => $b['dis_wt_note'] ?? ''];
         }
         return $points;
     }
@@ -223,6 +228,7 @@ final class WeightChain
                 $comment[] = self::whyNotAsked($a, $z);
             }
             if ($z['kind'] === 'daily' && ($z['form_date'] ?? '') === '') $comment[] = 'dcm_datetime blank: date taken from DOB + day';
+            if (($z['wt_note'] ?? '') !== '') $comment[] = $z['pt'] . ': ' . $z['wt_note'];
             $perDay  = abs($change) / max(1, $z['day'] - $a['day']);
             $error   = $a['wt'] > 0 && $perDay >= $a['wt'] * self::ENTRY_ERROR_PCT / 100;
             if ($error) $comment[] = 'Change of ' . round($perDay) . ' g/day is ' . self::ENTRY_ERROR_PCT . '% or more of the weight: likely entry error';
@@ -249,6 +255,7 @@ final class WeightChain
                 'comment'     => implode('; ', $comment),
                 'see_saw'     => '',
                 'see_saw_note'=> '',
+                'wt_note'     => (string)($z['wt_note'] ?? ''),
             ];
         }
         self::markSeeSaw($points, $steps);
@@ -531,12 +538,34 @@ final class WeightChain
         $out[$m]['Total']++;
     }
 
-    public static function wt($v): ?float
+    /** Plausible newborn weight in grams; anything outside (9999, 0, 15 kg typed as 15000…) is not a weight. */
+    public const WT_MIN = 400;
+    public const WT_MAX = 6000;
+
+    /** A weight in grams, or null for blank / non-numeric / outside WT_MIN..WT_MAX (e.g. 9999 used for "not taken"). $any: keep any positive number (to show a bad calc). */
+    public static function wt($v, bool $any = false): ?float
     {
         $v = trim((string)$v);
         if ($v === '' || !is_numeric($v)) return null;
         $f = (float)$v;
-        return ($f <= 0 || $f > 10000) ? null : round($f, 1);
+        if ($any) return $f > 0 ? round($f, 1) : null;
+        return ($f < self::WT_MIN || $f > self::WT_MAX) ? null : round($f, 1);
+    }
+
+    /** Comment when a reading was not a weight (9999…) or the REDCap calc disagrees with the valid readings. */
+    private static function readingNote(array $raw, ?float $calc, ?float $used, string $calcField): string
+    {
+        $bad = [];
+        foreach ($raw as $i => $r) {
+            $r = trim((string)$r);
+            if ($r !== '' && self::wt($r) === null) $bad[] = 'reading ' . ($i + 1) . ' = ' . $r;
+        }
+        $out = [];
+        if ($bad) $out[] = implode(', ', $bad) . ' (not a weight, left out)';
+        if ($calc !== null && $used !== null && abs($calc - $used) > 1) {
+            $out[] = "{$calcField} = " . round($calc) . ' g but the valid readings average ' . round($used) . ' g: fix the reading, then save the form so REDCap recalculates';
+        }
+        return implode('; ', $out);
     }
 
     private static function mean(array $vals): ?float
